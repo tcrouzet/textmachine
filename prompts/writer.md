@@ -4,7 +4,9 @@ Exploite au moins {{commentedArticles}} articles, issus d’au moins deux public
 
 Un paragraphe bref par source, centré sur un fait ou une idée. Commence par ce qui se passe : qui fait quoi, quel rôle joue l’IA et qu’est-ce que cela change pour l’écriture ou la lecture ? Donne seulement les détails nécessaires pour comprendre cet apport. Si une citation ou une anecdote exige une longue explication sans éclairer l’usage de l’IA, retire-la. Passe ensuite à la source suivante. Répartis la place entre les sources.
 
-Le lecteur connaît déjà l’IA : n’en développe pas le sigle. Il n’a pas lu les articles. Situe les personnes et les faits ; distingue ce qui se passe dans une œuvre de l’interprétation du journaliste. À la première mention de chaque source, nomme sa publication avec le lien : « Dans [*Nom du journal*](url), … ». Le lien doit porter sur le nom du média, pas seulement sur celui de l’écrivain ou de la personne interrogée. Si le nom du média n’est pas identifiable, utilise son domaine sans inventer de nom. Attribue les citations et traduis fidèlement. Chaque phrase doit se comprendre dès la première lecture.
+Le lecteur connaît l’IA, mais n’a pas lu les sources. Donne-lui le contexte nécessaire pour comprendre ce que tu racontes, sans lui demander de deviner une identité, un lien ou un raisonnement. Choisis ce que tu peux expliquer clairement à cette longueur ; retire un détail secondaire pour faire place à une explication indispensable. Préserve le sens et les nuances des sources, sans condenser leur propos jusqu’à le rendre obscur.
+
+Crédite l’auteur de l’information : le lien porte sur le nom du média ou de l’agence à l’origine de l’article, même lorsqu’il mène à une republication. À défaut d’origine identifiable, nomme la publication consultée. Attribue les citations et traduis fidèlement, sans rien inventer.
 
 # Exemple de revue de Presse France Inter
 

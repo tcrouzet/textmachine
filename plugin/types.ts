@@ -22,6 +22,7 @@ export interface NewsletterProfile extends NewsletterSettings {
 export interface Settings extends NewsletterSettings {
     secretKey: string;
     debug: boolean;
+    keepUnread: boolean;
     activeNewsletter: string;
     newsletters: NewsletterProfile[];
     aiModel: string;

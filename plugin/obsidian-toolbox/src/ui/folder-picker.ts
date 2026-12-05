@@ -35,8 +35,8 @@ export class FolderPicker extends Modal {
   const el=this.contentEl,labels=this.options.labels;
   el.empty();this.setTitle(labels.title);
   const current=this.folder?this.app.vault.getAbstractFileByPath(this.folder):this.app.vault.getRoot();
-  new Setting(el).setName(labels.current).setDesc(this.folder || labels.root)
-   .addButton(button=>button.setButtonText(labels.use).setDisabled(!(current instanceof TFolder) || !this.canUse(current)).setCta().onClick(()=>{void this.submit(null,this.folder);}));
+  if(current instanceof TFolder && this.canUse(current))new Setting(el).setName(labels.current).setDesc(this.folder || labels.root)
+   .addButton(button=>button.setButtonText(labels.use).setCta().onClick(()=>{void this.submit(null,this.folder);}));
   if(this.options.allowCreate!==false)new Setting(el).setName(labels.createNew)
    .addButton(button=>button.setButtonText(labels.create).onClick(()=>this.newFolder()));
   new Setting(el).setName(labels.openExisting).addButton(button=>button.setButtonText(labels.browse).onClick(()=>{
@@ -51,7 +51,7 @@ export class FolderPicker extends Modal {
   let parent=this.folder;
   const location=new Setting(el).setName(labels.location).setDesc(parent || labels.root);
   location.addButton(button=>button.setButtonText(labels.browse).onClick(()=>{
-   new FolderSuggest(this.app,folder=>{parent=folder.isRoot()?'':folder.path;location.setDesc(parent || labels.root);},labels,()=>true).open();
+   new FolderSuggest(this.app,folder=>{parent=folder.isRoot()?'':folder.path;location.setDesc(parent || labels.root);},labels,folder=>this.canUse(folder)).open();
   }));
   let name=this.options.defaultName || '';
   new Setting(el).setName(labels.name).addText(input=>{

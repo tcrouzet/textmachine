@@ -8,7 +8,7 @@
     "src/ai/stream.ts": "2ea2a1888d94c2692dff7c2d8337c28dc63f474a3a0bb6072bdb7115892463c4",
     "src/common.ts": "7ed7515cd32c9c4803601eb4b6ea8870bfd9b837d01c3f58a630f3681a1595db",
     "src/ui/folder-name.ts": "50811bf50cfd61da9da943cfa4461457bf530783f6a9c4f49fe0cd3e0d482edb",
-    "src/ui/folder-picker.ts": "b7e30ee90162725513c3c938e3115892e1f2e4809a5b3d952d68c5be83d557f4",
+    "src/ui/folder-picker.ts": "cdb932786460f91e62cd5c678b914bf858ceea28b069c5029469c48993325750",
     "src/vendor/readability/LICENSE-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "src/vendor/readability/LICENSE.md": "a5b1e8181751ce05b85b7bfaa832b785e87086250a5148e679d17ca9bdcfa958",
     "src/vendor/readability/package.json": "8005a3491db7d92f36ac66369861589f9c47123d3a7c71e643fc2c06168cd45a",

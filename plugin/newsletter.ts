@@ -37,25 +37,31 @@ function referenceInstructions(articles: Article[], sources: string) {
     return ids.length ? '\n\n'+t('referenceSourcesContract',{ids:ids.join(', ')}) : '';
 }
 
-function prioritizeReferences(selection: ReturnType<typeof parseSelection>, sources: string) {
-    const preferred=referenceArticles([...selection.selected,...selection.brief],sources);
-    if (!preferred.length) return selection;
-    const candidates=[...preferred,...selection.selected.filter(article=>!preferred.includes(article))];
-    const selected=candidates.slice(0,selection.selected.length);
+function prioritizeReferences(selection: ReturnType<typeof parseSelection>, sources: string, preferred: Article[] = [], count=selection.selected.length) {
+    const references=referenceArticles([...selection.selected,...selection.brief],sources);
+    if (!references.length && !preferred.length) return selection;
+    const candidates=[...new Map([...preferred,...references,...selection.selected].map(article=>[article.id,article])).values()];
+    const selected=candidates.slice(0,Math.max(count,selection.selected.length,preferred.length));
     if (selected.length>1 && publicationCount(selected)<2) {
         const other=candidates.find(article=>publicationCount([selected[0],article])>1);
-        if (other) selected[selected.length-1]=other;
+        let replace=selected.length-1;
+        while (replace>=0 && preferred.some(item=>item.id===selected[replace].id)) replace--;
+        if (other && replace>=0) selected[replace]=other;
+        else if (other) selected.push(other);
     }
     const ids=new Set(selected.map(article=>article.id));
-    return {...selection,selected,brief:[...selection.selected,...selection.brief].filter(article=>!ids.has(article.id))};
+    return {...selection,selected,brief:[...selection.selected,...selection.brief].filter(article=>!ids.has(article.id)),
+        discard:selection.discard.filter(id=>!ids.has(id))};
 }
 
-function struckArticles(notes: string[]) {
+function markedArticles(notes: string[], pattern: RegExp) {
     const urls=new Set<string>();
     for (const note of notes) {
         const links=markdownLinks(note);
-        for (const match of note.matchAll(/(?<!\\)~~([\s\S]+?)~~/g)) {
-            const fragments=[match[1],...links.filter(link=>link.from<match.index+match[0].length && link.to>match.index)
+        for (const match of note.matchAll(pattern)) {
+            if (links.some(link=>match.index>=link.from && match.index+match[0].length<=link.to
+                && (!link.label || match.index<link.label[0] || match.index+match[0].length>link.label[1]))) continue;
+            const fragments=[match[1] || match[2],...links.filter(link=>link.from<match.index+match[0].length && link.to>match.index)
                 .map(link=>note.slice(link.from,link.to))];
             const text=fragments.join('\n').replace(/~~/g,'');
             for (const link of extractLinks({payload:{},labelIds:[],bodies:[{type:'text/plain',text}]})) urls.add(link.url);
@@ -63,6 +69,9 @@ function struckArticles(notes: string[]) {
     }
     return [...urls];
 }
+
+function struckArticles(notes: string[]) {return markedArticles(notes,/(?<!\\)~~([\s\S]+?)~~/g);}
+function emphasizedArticles(notes: string[]) {return markedArticles(notes,/(?<!\\)\*\*([\s\S]+?)\*\*|(?<!\\)__([\s\S]+?)__/g);}
 
 function day(date = new Date()) {
     return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
@@ -140,13 +149,15 @@ function titleRequest(prompt: string, articles: Article[], language: string) {
         input:renderPrompt(prompt,{language,articles:JSON.stringify(articles.map(article=>({id:article.id,title:articleTitle(article).slice(0,500),url:article.url.slice(0,2048)})))})};
 }
 
-function selectionRequest(prompt: string, articles: Article[], language: string, referenceSources = '', previous: {name: string; content: string}[] = [], feed: FeedEntry[] = [], commentedArticles = 3) {
+function selectionRequest(prompt: string, articles: Article[], language: string, referenceSources = '', previous: {name: string; content: string}[] = [], feed: FeedEntry[] = [], commentedArticles = 3, excluded: Article[] = [], preferred: Article[] = []) {
     const schema = structuredClone(selectionSchema);
     const ids = articles.map(article=>article.id);
     for (const key of ['selected','brief','discard'] as const) Object.assign(schema.properties[key].items,{enum:ids});
     const editorial=articles.filter(article=>isEditorialSource(article.source)).map(article=>article.id);
     const priority=editorial.length ? '\n\n'+t('editorialSourcesContract',{ids:editorial.join(', ')}) : '';
-    return {input:articleInput(prompt,articles,language,{commentedArticles:String(commentedArticles),now:new Date().toString(),previousNewsletters:JSON.stringify(previous),AuthorFeed:JSON.stringify(feed),recentPosts:JSON.stringify(feed)}),system:t('selectionContract')+'\n\n'+t('selectionCountContract',{count:commentedArticles})+referenceInstructions(articles,referenceSources)+priority+'\n\n'+JSON.stringify({jsonSchema:schema}),schema};
+    const corrections=excluded.length ? '\n\n'+t('selectionExclusionsContract')+'\n'+JSON.stringify(excluded.map(({title,url,content})=>({title,url,content}))) : '';
+    const choices=preferred.length ? '\n\n'+t('selectionPreferredContract',{ids:preferred.map(article=>article.id).join(', ')}) : '';
+    return {input:articleInput(prompt,articles,language,{commentedArticles:String(commentedArticles),now:new Date().toString(),previousNewsletters:JSON.stringify(previous),AuthorFeed:JSON.stringify(feed),recentPosts:JSON.stringify(feed)}),system:t('selectionContract')+'\n\n'+t('selectionCountContract',{count:commentedArticles})+referenceInstructions(articles,referenceSources)+priority+corrections+choices+'\n\n'+JSON.stringify({jsonSchema:schema}),schema};
 }
 
 async function selectArticles(articles: Article[], build: (articles: Article[])=>ReturnType<typeof selectionRequest>,
@@ -314,8 +325,10 @@ function writerRequest(prompt: string, articles: Article[], previous: {name: str
     const editorialSchema = structuredClone(writerSchema);
     Object.assign(editorialSchema.properties.used,{minItems:articles.length,maxItems:articles.length});
     Object.assign(editorialSchema.properties.used.items,{enum:articles.map(article=>article.id)});
+    const history=previous.length ? '\n\n'+t('writerHistoryContract')
+        + (/\{\{\s*previousNewsletters\s*\}\}/.test(prompt) ? '' : '\n'+JSON.stringify(previous)) : '';
     return {
-        system:t('writerContract')+'\n\n'+t('commentedArticlesContract',{count:Math.max(commentedArticles,articles.length)}) + referenceInstructions(articles,referenceSources) + '\n\n' + JSON.stringify({jsonSchema:editorialSchema}),schema:editorialSchema,
+        system:t('writerContract')+'\n\n'+t('commentedArticlesContract',{count:Math.max(commentedArticles,articles.length)}) + referenceInstructions(articles,referenceSources) + history + '\n\n' + JSON.stringify({jsonSchema:editorialSchema}),schema:editorialSchema,
         input:articleInput(prompt,articles,language,values),
     };
 }
@@ -466,4 +479,4 @@ function readFeed(xml: string, limit = 5, base = '', accept?: (entry: Pick<FeedE
     });
 }
 
-export {day, citationUrl, struckArticles, prioritizeReferences, availableArticles, briefArticles, briefRequest, parseBrief, titleRequest, selectionRequest, selectArticles, parseSelection, isAuthorSource, assertNoAuthorSources, parseEditorial, parseWriter, publicationCount, publisherRequest, parsePublisher, verificationRequest, parseVerification, renderPrompt, writerRequest, renderNewsletter, applyStatuses, feedUrl, feedUrls, readFeed, preview};
+export {day, citationUrl, struckArticles, emphasizedArticles, prioritizeReferences, availableArticles, briefArticles, briefRequest, parseBrief, titleRequest, selectionRequest, selectArticles, parseSelection, isAuthorSource, assertNoAuthorSources, parseEditorial, parseWriter, publicationCount, publisherRequest, parsePublisher, verificationRequest, parseVerification, renderPrompt, writerRequest, renderNewsletter, applyStatuses, feedUrl, feedUrls, readFeed, preview};

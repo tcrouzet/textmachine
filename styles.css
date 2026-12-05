@@ -137,6 +137,18 @@
     to { transform: rotate(360deg); }
 }
 
+.modal-container.text-machine-run-container {
+    pointer-events: none;
+}
+
+.text-machine-run-container .modal-bg {
+    display: none;
+}
+
+.text-machine-run-container .modal {
+    pointer-events: auto;
+}
+
 .modal-content.text-machine-run,
 .modal-content.text-machine-run * {
     -webkit-user-select: text;

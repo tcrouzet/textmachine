@@ -15,11 +15,12 @@ async function fixture(initialSecrets = {}) {
         async loadData() { return this.savedSettings || {secretKey:'test',labelId:'Label_1'}; }
         async saveData(settings) { this.savedSettings = {...settings}; }
         addSettingTab(tab) {this.settingsTab=tab;}
+        addCommand(command) {(this.commands ||= []).push(command);}
         registerEvent() {}
         register() {}
     }
     let secret = JSON.stringify({email:'reader@example.com',clientId:'123-test.apps.googleusercontent.com',refreshToken:'old',scope:'https://www.googleapis.com/auth/gmail.readonly'});
-    const obsidian = {TFile:class {},TFolder:class {},addIcon:()=>{},setIcon:()=>{},Plugin,PluginSettingTab:class {},FuzzySuggestModal:class {},Modal:class {open() {} close() {this.onClose();}},Notice:class {},getLanguage:()=> 'en',requireApiVersion:()=>false};
+    const obsidian = {TFile:class {},TFolder:class {},addIcon:()=>{},setIcon:()=>{},Plugin,PluginSettingTab:class {},FuzzySuggestModal:class {},Modal:class {constructor(){this.containerEl={addClass(){}};this.modalEl={setAttribute(){}};}open() {} close() {this.onClose();}},Notice:class {},getLanguage:()=> 'en',requireApiVersion:()=>false};
     const context = {module:{exports:{}},AbortController,URL,URLSearchParams,Date,performance,setTimeout,clearTimeout,structuredClone,window:{setTimeout,clearTimeout,setInterval,clearInterval},
         MutationObserver:class {observe() {} disconnect() {}},
         document:{body:{},querySelectorAll:()=>[]},CSS:{escape:value=>value},
@@ -978,7 +979,7 @@ test('publisher finalizes the opening before image generation while preserving s
     assert.ok(text.includes('Second paragraph.'));
     assert.ok(!text.includes('Revised first paragraph.'));
 });
-test('debug off still revises the newsletter without creating or overwriting comparison files',async()=>{
+test('normal generation revises without comparison files even when the test menu is enabled',async()=>{
     const {p,contents}=await newsletterFixture();
     assert.equal(p.settings.debug,false);
     const generate=p.generate,day=p.newsletter.day();
@@ -998,16 +999,19 @@ test('debug off still revises the newsletter without creating or overwriting com
     assert.equal(contents.has(revision),false);
     await p.app.vault.create(draft,'Previous draft');
     await p.app.vault.create(revision,'Previous revision');
+    p.settings.debug=true;
     await p.writeNewsletter();
     assert.equal(revisions,2);
     assert.equal(contents.get(draft),'Previous draft');
     assert.equal(contents.get(revision),'Previous revision');
+    assert.equal([...contents.keys()].filter(path=>/\/(?:brouillon|revision)-/.test(path)).length,2);
 });
-test('daily draft and revision snapshots preserve both bodies and are replaced on regeneration',async()=>{
+test('explicit writing tests preserve daily draft and revision snapshots both bodies and are replaced on regeneration',async()=>{
     const {p,contents,seen,entries}=await newsletterFixture();
     p.settings.debug=true;
+    await p.app.vault.create('Data/selection-text-machine-'+p.newsletter.day()+'.json',JSON.stringify({selection:{selected:[1,2]}}));
     const before=contents.get(p.dataPath),generate=p.generate,day=p.newsletter.day();
-    const draft='Data/brouillon-'+day+'.md',revision='Data/revision-'+day+'.md';
+    const draft='Data/brouillon-test-'+day+'.md',revision='Data/revision-test-'+day+'.md';
     let replacement='Revised first paragraph.';
     p.generate=async(connection,system,input,...rest)=>{
         if (system.startsWith('Runtime rewriter')) {
@@ -1018,7 +1022,7 @@ test('daily draft and revision snapshots preserve both bodies and are replaced o
         }
         return generate(connection,system,input,...rest);
     };
-    await p.writeNewsletter();
+    await p.writeNewsletter(undefined,true);
     const original=JSON.parse(writerResponse(['First paragraph.','Second paragraph.'],entries.slice(0,2))).paragraphs.join('\n\n')+'\n';
     assert.equal(contents.get(draft),original);
     assert.equal(contents.get(revision),original.replace('First paragraph.','Revised first paragraph.'));
@@ -1027,21 +1031,22 @@ test('daily draft and revision snapshots preserve both bodies and are replaced o
     p.generate=async(connection,system,input,...rest)=>system.startsWith('Runtime rewriter')
         ? rewriteResponse(input.replace('First paragraph.','Another revised first paragraph.')) : generate(connection,system,input,...rest);
     replacement='Another revised first paragraph.';
-    await p.writeNewsletter();
+    await p.writeNewsletter(undefined,true);
     assert.ok(contents.get(revision).startsWith(replacement));
-    assert.equal([...contents.keys()].filter(path=>/\/(?:brouillon|revision)-/.test(path)).length,2);
+    assert.equal([...contents.keys()].filter(path=>/\/(?:brouillon|revision)-test-/.test(path)).length,3);
     assert.equal(contents.get(p.dataPath),after);
     assert.deepEqual(seen[1].previousNewsletters,[]);
 });
 test('a rejected revision remains available for comparison while the newsletter keeps the original text',async()=>{
     const {p,contents,entries}=await newsletterFixture();
     p.settings.debug=true;
+    await p.app.vault.create('Data/selection-text-machine-'+p.newsletter.day()+'.json',JSON.stringify({selection:{selected:[1,2]}}));
     const generate=p.generate,day=p.newsletter.day();
     p.generate=async(connection,system,input,...rest)=>system.startsWith('Runtime rewriter')
         ? JSON.stringify({paragraphs:['Short.','Truncated.']}) : generate(connection,system,input,...rest);
-    const note=await p.writeNewsletter();
-    assert.equal(contents.get('Data/brouillon-'+day+'.md'),JSON.parse(writerResponse(['First paragraph.','Second paragraph.'],entries.slice(0,2))).paragraphs.join('\n\n')+'\n');
-    const revision=contents.get('Data/revision-'+day+'.md');
+    const note=await p.writeNewsletter(undefined,true);
+    assert.equal(contents.get('Data/brouillon-test-'+day+'.md'),JSON.parse(writerResponse(['First paragraph.','Second paragraph.'],entries.slice(0,2))).paragraphs.join('\n\n')+'\n');
+    const revision=contents.get('Data/revision-test-'+day+'.md');
     assert.ok(revision.includes('original article retained'));
     assert.ok(revision.includes('```\nShort.\n\nTruncated.\n```'));
     assert.ok(contents.get(note.path).includes('First paragraph.'));
@@ -1049,6 +1054,7 @@ test('a rejected revision remains available for comparison while the newsletter 
 test('snapshot write failures stop generation without replacing an existing newsletter or article usage',async()=>{
     const {p,contents}=await newsletterFixture();
     p.settings.debug=true;
+    await p.app.vault.create('Data/selection-text-machine-'+p.newsletter.day()+'.json',JSON.stringify({selection:{selected:[1,2]}}));
     const before=contents.get(p.dataPath),path='Data/text-machine-'+p.newsletter.day()+'.md';
     await p.app.vault.create(path,'# Existing newsletter');
     const create=p.app.vault.create;
@@ -1056,7 +1062,7 @@ test('snapshot write failures stop generation without replacing an existing news
         if (path.includes('/brouillon-')) throw new Error('Disk full');
         return create(path,text);
     };
-    await assert.rejects(p.writeNewsletter(),/comparison text.*brouillon-/);
+    await assert.rejects(p.writeNewsletter(undefined,true),/comparison text.*brouillon-/);
     assert.equal(contents.get(p.dataPath),before);
     assert.equal(contents.get(path),'# Existing newsletter');
 });
@@ -1204,7 +1210,7 @@ test('empty selections and empty writer responses cannot create or replace an ed
     for (const decline of [false,true]) for (const debug of [false,true]) for (const existing of [false,true]) {
         const {p,contents}=await newsletterFixture();
         p.settings.imageMode='none';p.settings.debug=debug;
-        const path='Data/'+(debug ? 'test-' : '')+'text-machine-'+p.newsletter.day()+'.md';
+        const path='Data/text-machine-'+p.newsletter.day()+'.md';
         if (existing) await p.app.vault.create(path,'# Existing edition');
         const before=new Map(contents);
         const generate=p.generate;
@@ -1237,7 +1243,7 @@ test('the configured minimum blocks short collections, selections and actual cit
             data.articles.push({...entries[0],id:4,title:'Third source',url:'https://third.example/article'});
             data.nextId=5;contents.set(p.dataPath,JSON.stringify(data));
         }
-        const path='Data/'+(debug ? 'test-' : '')+'text-machine-'+p.newsletter.day()+'.md';
+        const path='Data/text-machine-'+p.newsletter.day()+'.md';
         await p.app.vault.create(path,'# Existing edition');
         const before=new Map(contents),generate=p.generate;
         p.generate=async(connection,system,input,...rest)=>{
@@ -1792,12 +1798,13 @@ test('a writer or publisher reusing an author-feed link cannot replace the saved
 test('a revision adding a plain author URL is retained only for comparison and the original article is published',async()=>{
     const {p,contents}=await newsletterFixture();
     p.settings.debug=true;
+    await p.app.vault.create('Data/selection-text-machine-'+p.newsletter.day()+'.json',JSON.stringify({selection:{selected:[1,2]}}));
     const generate=p.generate;
     p.generate=async(connection,system,input,...rest)=>system.startsWith('Runtime rewriter')
         ? rewriteResponse(input+'\n\nhttps://example.substack.com/p/own-post') : generate(connection,system,input,...rest);
-    const note=await p.writeNewsletter();
+    const note=await p.writeNewsletter(undefined,true);
     assert.ok(!contents.get(note.path).includes('example.substack.com/p/own-post'));
-    const revision=contents.get('Data/revision-'+p.newsletter.day()+'.md');
+    const revision=contents.get('Data/revision-test-'+p.newsletter.day()+'.md');
     assert.ok(revision.includes('original article retained'));
     assert.ok(revision.includes('example.substack.com/p/own-post'));
 });
@@ -2362,7 +2369,7 @@ test('generation errors and note save failures leave article statuses unchanged'
         if (failure==='api') p.generate = withStages(p, async()=>{throw new Error('Provider refused');});
         if (failure==='invalid') p.generate = withStages(p, async()=>'{broken');
         if (failure==='create') failCreate();
-        await assert.rejects(p.writeNewsletter(),failure==='api' ? /Provider refused/ : failure==='create' ? /comparison text/ : /Invalid AI response/);
+        await assert.rejects(p.writeNewsletter(),failure==='api' ? /Provider refused/ : failure==='create' ? /Disk full/ : /Invalid AI response/);
         assert.equal(contents.get(p.dataPath),before);
         assert.equal([...contents.keys()].filter(path=>/\/text-machine-\d{4}-\d{2}-\d{2}\.md$/.test(path)).length,0);
     }
@@ -2895,10 +2902,11 @@ test('legacy links recover used articles from today’s note while older notes s
 test('failed regeneration preserves today’s saved note and its used statuses',async()=>{
     const {p,contents,failCreate} = await newsletterFixture();
     p.settings.debug=true;
-    const note = await p.writeNewsletter();
+    await p.app.vault.create('Data/selection-text-machine-'+p.newsletter.day()+'.json',JSON.stringify({selection:{selected:[1,2]}}));
+    const note = await p.writeNewsletter(undefined,true);
     const beforeNote = contents.get(note.path), beforeData = contents.get(p.dataPath);
     failCreate();
-    await assert.rejects(p.writeNewsletter(),/comparison text/);
+    await assert.rejects(p.writeNewsletter(undefined,true),/comparison text/);
     assert.equal(contents.get(note.path),beforeNote);
     assert.equal(contents.get(p.dataPath),beforeData);
 });
@@ -2934,7 +2942,7 @@ test('AI cannot return article status changes or unknown IDs to alter the saved 
 });
 
 
-test('forbidden articles cannot satisfy the threshold and debug sends only their titles to AI',async()=>{
+test('forbidden articles cannot satisfy the threshold and only their titles reach AI when the test menu is enabled',async()=>{
     const {p,contents,entries} = await newsletterFixture();
     p.settings.authorFeeds='';
     p.settings.newsletterLanguage='français';
@@ -2966,7 +2974,7 @@ test('forbidden articles cannot satisfy the threshold and debug sends only their
     assert.equal(saved.title,original.title);
     assert.equal(saved.content,original.content);
     assert.equal(saved.status,'forbidden');
-    assert.equal(saved.usedAt,'');
+    assert.equal(saved.usedAt,p.newsletter.day());
 });
 
 test('mixed editions translate brief titles separately from the writer and preserve the original JSON titles',async()=>{
@@ -3313,12 +3321,13 @@ test('Codex effort defaults to low and survives reload with validation',async()=
     }
 });
 
-test('the footer debug toggle defaults to off and persists both boolean values across reloads',async()=>{
+test('the debug section has an independent test menu toggle that persists across reloads',async()=>{
     const {p}=await fixture();
     let redraws=0;
     p.settingsTab.redraw=()=>{redraws++;};
     const row=p.settingsTab.getSettingDefinitions().at(-1);
-    assert.equal(row.name,'Debug');
+    assert.equal(row.name,p.i18n.t('testWritingMenu'));
+    assert.ok(p.settingsTab.getSettingDefinitions().some(row=>row.name==='Debug' && row.render));
     let initialValue,change;
     const toggle={setValue(value){initialValue=value;return this;},onChange(handler){change=handler;return this;}};
     row.render({addToggle:render=>render(toggle)});
@@ -3516,7 +3525,7 @@ test('newsletter settings share one named panel below the selector while debug s
             assert.ok(panel.items.some(row=>row.name===p.i18n.t(key)),key);
         for (const key of ['debug','activeNewsletter','emailAddress','aiDefaultModel'])
             assert.ok(!panel.items.some(row=>row.name===p.i18n.t(key)),key);
-        assert.equal(definitions.at(-1).name,p.i18n.t('debug'));
+        assert.deepEqual(Array.from(definitions.slice(-3),row=>row.name),['debug','keepUnread','testWritingMenu'].map(key=>p.i18n.t(key)));
         assert.ok(!('type' in definitions.at(-1)));
     }
 });
@@ -3567,9 +3576,9 @@ test('folder moves reject collisions and descendants and preserve settings when 
 });
 
 
-test('debug collection leaves mail unread, deduplicates repeated runs and normal mode marks it read',async()=>{
+test('the unread option preserves mail and deduplication independently of the test menu option',async()=>{
     const {p,contents,entries}=await newsletterFixture();
-    p.settings.debug=true;
+    p.settings.keepUnread=true;
     p.account.scope=p.gmail.SCOPE;
     let read=0;
     p.client={unreadMessages:async function*(){yield 'mail';},message:async()=>({labelIds:['UNREAD','Label_1']}),markRead:async()=>{read++;}};
@@ -3578,13 +3587,14 @@ test('debug collection leaves mail unread, deduplicates repeated runs and normal
     await p.importUnread();
     assert.equal(read,0);
     assert.equal(JSON.parse(contents.get(p.dataPath)).articles.length,4);
-    p.settings.debug=false;
+    p.settings.debug=true;
+    p.settings.keepUnread=false;
     await p.importUnread();
     assert.equal(read,1);
     assert.equal(JSON.parse(contents.get(p.dataPath)).articles.length,4);
 });
 
-test('debug newsletters enforce the minimum and preserve real editions, images and article usage',async()=>{
+test('explicit writing tests enforce the minimum and preserve real editions, images and article usage',async()=>{
     const {p,contents,seen}=await newsletterFixture();
     p.settings.commentedArticles=10;
     p.settings.debug=true;
@@ -3592,18 +3602,19 @@ test('debug newsletters enforce the minimum and preserve real editions, images a
     const realImage='Attachments/text-machine-'+day+'.png';
     await p.app.vault.create(real,'# Real newsletter');
     await p.app.vault.create(realImage,'Real illustration');
+    await p.app.vault.create('Data/selection-text-machine-'+day+'.json',JSON.stringify({selection:{selected:[1,2]}}));
     const before=contents.get(p.dataPath);
-    await assert.rejects(p.writeNewsletter(),/2.*10/);
+    await assert.rejects(p.writeNewsletter(undefined,true),/2.*10/);
     assert.equal(contents.get(p.dataPath),before);
-    assert.ok(!contents.has('Data/test-text-machine-'+day+'.md'));
+    assert.ok(!contents.has('Data/brouillon-test-text-machine-'+day+'.md'));
     p.settings.commentedArticles=2;
-    const note=await p.writeNewsletter();
-    assert.equal(note.path,'Data/test-text-machine-'+day+'.md');
-    assert.ok(contents.get(note.path).includes('Attachments/test-text-machine-'+day+'.png'));
+    const note=await p.writeNewsletter(undefined,true);
+    assert.equal(note.path,'Data/brouillon-test-text-machine-'+day+'.md');
+    assert.ok(!contents.get(note.path).includes('!['));
     assert.equal(contents.get(real),'# Real newsletter');
     assert.equal(contents.get(realImage),'Real illustration');
     assert.equal(contents.get(p.dataPath),before);
-    await p.writeNewsletter();
+    await p.writeNewsletter(undefined,true);
     assert.equal(contents.get(p.dataPath),before);
     assert.ok(seen.every(context=>context.previousNewsletters.every(note=>!note.name.startsWith('test-'))));
     p.settings.commentedArticles=10;
@@ -3628,7 +3639,7 @@ test('debug selection discards remain repeatable without recording statuses',asy
 });
 
 
-test('debug includes today’s real edition in both AI histories and excludes its sources without consuming articles',async()=>{
+test('the test menu option leaves normal regeneration and publication history unchanged',async()=>{
     const {p,contents,entries,seen}=await newsletterFixture();
     const readResource=p.app.vault.adapter.read;
     p.app.vault.adapter.read=async path=>path.endsWith('/prompts/sélection.md')
@@ -3648,24 +3659,25 @@ test('debug includes today’s real edition in both AI histories and excludes it
     p.generate=async(connection,system,input,...rest)=>{
         if(input.includes('Runtime selection')) {
             const request=JSON.parse(input);
-            assert.ok(request.previousNewsletters.some(note=>note.content===coverage));
-            assert.ok(!request.articles.some(article=>article.url==='https://example.com/used'));
+            assert.ok(!request.previousNewsletters.some(note=>note.content===coverage));
+            assert.ok(request.articles.some(article=>article.url==='https://example.com/used'));
             assert.ok(request.previousNewsletters.every(note=>!note.name.startsWith('test-')));
             selections++;
         }
         return generate(connection,system,input,...rest);
     };
     const note=await p.writeNewsletter();
-    assert.equal(note.path,'Data/test-text-machine-'+day+'.md');
+    assert.equal(note.path,today);
     assert.equal(selections,1);
-    assert.ok(seen[0].previousNewsletters.some(note=>note.name==='text-machine-'+day+'.md' && note.content===coverage));
-    assert.ok(!seen[0].articles.some(article=>article.url==='https://example.com/used'));
-    assert.equal(contents.get(today),coverage);
-    assert.equal(contents.get(p.dataPath),before);
+    assert.ok(!seen[0].previousNewsletters.some(note=>note.name==='text-machine-'+day+'.md'));
+    assert.ok(seen[0].articles.some(article=>article.url==='https://example.com/used'));
+    assert.notEqual(contents.get(today),coverage);
+    assert.equal(contents.get('Data/test-text-machine-'+day+'.md'),'# Previous test should be regenerated');
+    assert.notEqual(contents.get(p.dataPath),before);
 });
 
 
-test('brief titles explicitly rejected as off-topic never appear in test newsletters or consume articles',async()=>{
+test('brief titles explicitly rejected as off-topic never appear in normal newsletters or become used',async()=>{
     const {p,contents,entries}=await newsletterFixture();
     p.settings.debug=true;
     p.settings.imageMode='none';
@@ -3683,7 +3695,7 @@ test('brief titles explicitly rejected as off-topic never appear in test newslet
     assert.ok(!contents.get(note.path).includes('wall-street'));
     assert.ok(!contents.get(note.path).includes('Midterms'));
     assert.ok(contents.get(note.path).includes('https://example.com/novelists'));
-    assert.equal(contents.get(p.dataPath),before);
+    assert.deepEqual(JSON.parse(contents.get(p.dataPath)).articles.find(article=>article.id===4),JSON.parse(before).articles.find(article=>article.id===4));
     p.generate=async(connection,system,input,...rest)=>system.startsWith('Runtime brief')
         ? JSON.stringify({titles:[{id:4,title:null,category:null},{id:5,title:null,category:null}]})
         : generate(connection,system,input,...rest);
@@ -3691,7 +3703,10 @@ test('brief titles explicitly rejected as off-topic never appear in test newslet
     assert.ok(contents.get(updated.path).includes('First paragraph.'));
     assert.ok(!contents.get(updated.path).includes('https://example.com/wall-street'));
     assert.ok(!contents.get(updated.path).includes('https://example.com/novelists'));
-    assert.equal(contents.get(p.dataPath),before);
+    const saved=JSON.parse(contents.get(p.dataPath)).articles;
+    assert.equal(saved.find(article=>article.id===4).usedAt,'');
+    assert.equal(saved.find(article=>article.id===5).usedAt,'');
+    assert.ok(saved.filter(article=>[1,2].includes(article.id)).every(article=>article.usedAt===p.newsletter.day()));
 });
 
 test('RSS URL fingerprints survive reopening and retain rejected URLs and syndicated aliases',async()=>{
@@ -3810,4 +3825,309 @@ test('a source struck in a previous edition remains used and excluded when its U
     await p.writeNewsletter();
     assert.deepEqual(seen.at(-1).articles.map(row=>row.id),[2,4]);
     assert.equal(JSON.parse(contents.get(p.dataPath)).articles[0].usedAt,'2026-11-25');
+});
+
+test('the writing test command is available only in debug and opens the selected newsletter without collection',async()=>{
+    const {p}=await newsletterFixture();
+    const command=p.commands.find(command=>command.id==='test-writing');
+    assert.ok(command);
+    assert.equal(command.checkCallback(true),false);
+    p.settings.debug=true;
+    assert.equal(command.checkCallback(true),true);
+    let opened;
+    p.openTextMachine=async(...args)=>{opened=args;};
+    assert.equal(command.checkCallback(false),true);
+    assert.deepEqual(opened,['Data',true]);
+    p.busy=true;
+    assert.equal(command.checkCallback(true),false);
+});
+
+test('writing tests replay saved article order into a draft and comparison files without changing real data',async()=>{
+    const {p,contents,entries,seen}=await newsletterFixture();
+    p.settings.debug=true;p.settings.imageMode='generated';
+    const date=p.newsletter.day();
+    const real=await p.app.vault.create('Data/text-machine-2000-01-01.md','# Real newsletter\n\n[Already used]('+entries[0].url+')');
+    contents.set(p.dataPath,JSON.stringify({version:1,nextId:4,articles:entries.map(article=>({...article,usedAt:'2000-01-01'}))}));
+    const selection=await p.app.vault.create('Data/selection-text-machine-2000-01-01.json',JSON.stringify({selection:{selected:[2,1],brief:[],discard:[3]}}));
+    const before=new Map(contents);
+    for (const name of ['importUnread','filterTitles','readAuthorFeeds','loadPage','generateIllustration']) p[name]=()=>assert.fail('Unexpected '+name);
+    p.codex={...p.codex,generateImage:()=>assert.fail('No image generation')};
+    const generate=p.generate,stages=[];
+    p.generate=async(connection,system,input,...rest)=>{
+        stages.push(system.startsWith('Runtime rewriter') ? 'revision' : input.startsWith('Runtime publisher') ? 'publisher' : JSON.parse(input).instructions);
+        return generate(connection,system,input,...rest);
+    };
+    const note=await p.writeNewsletter(undefined,true);
+    assert.equal(note.path,'Data/brouillon-test-text-machine-'+date+'.md');
+    assert.deepEqual(stages,['My runtime prompt','revision','publisher']);
+    assert.deepEqual(seen[0].articles.map(article=>article.id),[2,1]);
+    assert.ok(contents.get(note.path).includes('First paragraph.'));
+    for(const [file,text] of before) assert.equal(contents.get(file),text,'Test changed '+file);
+    assert.equal(contents.size,before.size+3);
+    assert.ok(contents.has('Data/brouillon-test-'+date+'.md'));
+    assert.ok(contents.has('Data/revision-test-'+date+'.md'));
+    assert.equal(contents.get(real.path),before.get(real.path));
+    assert.equal(contents.get(selection.path),before.get(selection.path));
+});
+
+test('writing tests reject missing selections and non-debug calls before any model call or article write',async()=>{
+    const {p,contents}=await newsletterFixture();
+    const before=contents.get(p.dataPath);
+    p.generate=()=>assert.fail('No model call without a saved selection');
+    await assert.rejects(p.writeNewsletter(undefined,true),/Show Text Machine Test/);
+    p.settings.debug=true;
+    await assert.rejects(p.writeNewsletter(undefined,true),/No saved selection/);
+    assert.equal(contents.get(p.dataPath),before);
+});
+
+test('the writing test dialog runs without Gmail or RSS and does not require selection prompts',async()=>{
+    const {p,contents}=await newsletterFixture();
+    p.settings.debug=true;p.client=null;p.account=null;p.settings.labelId='';p.settings.includeFeeds='';
+    await p.app.vault.create('Data/selection-text-machine-2000-01-01.json',JSON.stringify({selection:{selected:[1,2]}}));
+    const read=p.readPrompt.bind(p);
+    p.readPrompt=async file=>{
+        assert.ok(!['sélection.md','titres.md','image.md','bref.md'].includes(file));
+        return read(file);
+    };
+    p.importUnread=()=>assert.fail('No collection in writing tests');
+    await p.openTextMachine('Data',true);
+    const dialog=p.runDialog;dialog.render=()=>{};
+    await dialog.advance();
+    assert.equal(dialog.error,'');
+    assert.ok(contents.has(dialog.notePath));
+    assert.ok(dialog.notePath.includes('/brouillon-test-text-machine-'));
+    assert.equal(dialog.result,p.i18n.t('testWritingComplete'));
+    dialog.onClose();
+});
+
+test('the configured folder context menu exposes Text Machine Test only when its option is enabled',async()=>{
+    const {p,events}=await newsletterFixture();
+    const folder=p.app.vault.getAbstractFileByPath('Data');
+    const offered=()=>{
+        const items=[];
+        events.get('file-menu')({addItem:render=>{
+            const item={setTitle(title){this.title=title;return this;},setIcon(){return this;},setDisabled(value){this.disabled=value;return this;},onClick(handler){this.click=handler;return this;}};
+            render(item);items.push(item);
+        }},folder);
+        return items;
+    };
+    assert.deepEqual(offered().map(item=>item.title),['Text Machine']);
+    p.settings.keepUnread=true;
+    assert.deepEqual(offered().map(item=>item.title),['Text Machine']);
+    p.settings.debug=true;
+    const items=offered();
+    assert.deepEqual(items.map(item=>item.title),['Text Machine','Text Machine Test']);
+    let opened;
+    p.openTextMachine=async(...args)=>{opened=args;};
+    items[1].click();
+    assert.deepEqual(opened,['Data',true]);
+});
+
+test('the unread toggle is stored separately and legacy debug settings retain their unread preference',async()=>{
+    const {p}=await fixture();
+    assert.equal(p.settings.keepUnread,false);
+    p.settingsTab.redraw=()=>{};
+    const row=p.settingsTab.getSettingDefinitions().find(row=>row.name===p.i18n.t('keepUnread'));
+    let change;
+    row.render({addToggle:render=>render({setValue(){return this;},onChange(handler){change=handler;return this;}})});
+    for(const value of [true,false]) {
+        await change(value);
+        await p.onload();
+        assert.equal(p.settings.keepUnread,value);
+        assert.equal(p.settings.debug,false);
+    }
+    delete p.savedSettings.keepUnread;p.savedSettings.debug=true;
+    await p.onload();
+    assert.equal(p.settings.keepUnread,true);
+    p.savedSettings.keepUnread=false;
+    await p.onload();
+    assert.equal(p.settings.keepUnread,false);
+    assert.equal(p.settings.debug,true);
+});
+
+test('selection receives the contents of sources struck from earlier editions to recognize republications',async()=>{
+    const {p,contents,entries}=await newsletterFixture();
+    p.settings.imageMode='none';
+    const removed={...entries[0],id:4,url:'https://original.example/removed',title:'Previously removed story',content:'An already covered event with its original context.'};
+    contents.set(p.dataPath,JSON.stringify({version:1,nextId:5,articles:[...entries,removed]}));
+    await p.app.vault.create('Data/selection-text-machine-2000-01-01.json',JSON.stringify({excluded:[removed.url]}));
+    const generate=p.generate;let checked=false;
+    p.generate=async(connection,system,input,...rest)=>{
+        if(input.startsWith('{') && JSON.parse(input).instructions==='Runtime selection') {
+            checked=true;
+            assert.ok(system.includes(removed.content));
+            assert.ok(system.includes('including at other URLs'));
+            assert.ok(!JSON.parse(input).articles.some(article=>article.id===4));
+        }
+        return generate(connection,system,input,...rest);
+    };
+    await p.writeNewsletter();
+    assert.equal(checked,true);
+});
+
+test('enabling the test menu never prefixes a normal edition or prevents recording its actual usage',async()=>{
+    for(const enabled of [false,true]) {
+        const {p,contents}=await newsletterFixture();
+        p.settings.debug=enabled;p.settings.imageMode='none';
+        const note=await p.writeNewsletter();
+        assert.equal(note.path,'Data/text-machine-'+p.newsletter.day()+'.md');
+        const articles=JSON.parse(contents.get(p.dataPath)).articles;
+        assert.deepEqual(articles.slice(0,2).map(article=>article.usedAt),[p.newsletter.day(),p.newsletter.day()]);
+        assert.ok(![...contents.keys()].some(file=>/\/test-text-machine-/.test(file)));
+        assert.ok(![...contents.keys()].some(file=>/\/(?:brouillon|revision)-/.test(file)));
+    }
+});
+
+test('bold article choices override automatic selection, persist after regeneration and yield to a subsequent strike',async()=>{
+    const {p,contents,entries,seen}=await newsletterFixture();
+    p.settings.imageMode='none';
+    const chosen={...entries[0],id:4,title:'Writing practice',url:'https://poetry.example/story'};
+    contents.set(p.dataPath,JSON.stringify({version:1,nextId:5,articles:[...entries,chosen]}));
+    const today='Data/text-machine-'+p.newsletter.day()+'.md';
+    await p.app.vault.create(today,'# Corrected\n\n* **[Priority]('+chosen.url+')**');
+    p.loadPage=()=>assert.fail('Cached full text must not be fetched');
+    const generate=p.generate;
+    p.generate=async(connection,system,input,...rest)=>{
+        if(input.startsWith('{') && JSON.parse(input).instructions==='Runtime selection') {
+            const context=JSON.parse(input);
+            if(context.articles.some(article=>article.id===4)) {
+                assert.ok(system.includes('The editor chose these articles'));
+                return JSON.stringify({selected:[1,2],brief:[4],discard:[]});
+            }
+        }
+        return generate(connection,system,input,...rest);
+    };
+    await p.writeNewsletter();
+    assert.deepEqual(seen.at(-1).articles.map(article=>article.id),[4,1]);
+    const cache='Data/selection-text-machine-'+p.newsletter.day()+'.json';
+    assert.deepEqual(JSON.parse(contents.get(cache)).preferred,[chosen.url]);
+    await p.writeNewsletter();
+    assert.deepEqual(seen.at(-1).articles.map(article=>article.id),[4,1]);
+    contents.set(today,'~~[Remove]('+chosen.url+')~~\n\n**[Old priority]('+chosen.url+')**');
+    await p.writeNewsletter();
+    assert.deepEqual(seen.at(-1).articles.map(article=>article.id),[1,2]);
+    assert.deepEqual(JSON.parse(contents.get(cache)).preferred,[]);
+});
+
+test('a bold unavailable article is retried and promoted only after its full text has been recovered',async()=>{
+    const {p,contents,entries,seen}=await newsletterFixture();
+    p.settings.imageMode='none';p.readBlocked=async()=>[];
+    const chosen={...entries[0],id:4,title:'Writing practice',url:'https://poetry.example/recover',status:'forbidden',content:'',notes:'Preserve me'};
+    contents.set(p.dataPath,JSON.stringify({version:1,nextId:5,articles:[...entries,chosen]}));
+    await p.app.vault.create('Data/text-machine-'+p.newsletter.day()+'.md','**[Priority]('+chosen.url+')**');
+    let loads=0;
+    p.crawler={...p.crawler,crawl:async(article,_blocked,signal)=>{
+        loads++;assert.equal(article.status,'');assert.equal(article.url,chosen.url);assert.ok(!signal.aborted);
+        return {...article,content:'Full text on a concrete writing practice.',authors:['A Writer']};
+    }};
+    const generate=p.generate;
+    p.generate=async(connection,system,input,...rest)=>input.startsWith('{') && JSON.parse(input).instructions==='Runtime selection'
+        ? JSON.stringify({selected:[1,2],brief:[4],discard:[]}) : generate(connection,system,input,...rest);
+    await p.writeNewsletter();
+    assert.deepEqual(seen.at(-1).articles.map(article=>article.id),[4,1]);
+    const saved=JSON.parse(contents.get(p.dataPath)).articles.find(article=>article.id===4);
+    assert.equal(saved.status,'');assert.equal(saved.content,'Full text on a concrete writing practice.');
+    assert.equal(saved.notes,'Preserve me');assert.equal(saved.usedAt,p.newsletter.day());
+    await p.writeNewsletter();
+    assert.equal(loads,1);
+});
+
+test('a bold source still refusing access is never treated as full text or forced into the main review',async()=>{
+    const {p,contents,entries,seen}=await newsletterFixture();
+    p.settings.imageMode='none';p.readBlocked=async()=>[];
+    const chosen={...entries[0],id:4,title:'Unavailable practice',url:'https://poetry.example/refusal',status:'forbidden',content:''};
+    contents.set(p.dataPath,JSON.stringify({version:1,nextId:5,articles:[...entries,chosen]}));
+    await p.app.vault.create('Data/text-machine-'+p.newsletter.day()+'.md','**[Priority]('+chosen.url+')**');
+    let loads=0;const progress=[];
+    p.loadPage=async url=>{loads++;return {url,status:403,html:''};};
+    await p.writeNewsletter(message=>progress.push(message));
+    assert.equal(loads,1);
+    assert.deepEqual(seen.at(-1).articles.map(article=>article.id),[1,2]);
+    assert.ok(progress.some(message=>message.includes('Full text still unavailable')));
+    const saved=JSON.parse(contents.get(p.dataPath)).articles.find(article=>article.id===4);
+    assert.equal(saved.content,'');assert.equal(saved.status,'forbidden');
+});
+
+test('a writer prompt without a history variable still receives earlier coverage during generation',async()=>{
+    const {p}=await newsletterFixture();
+    p.settings.imageMode='none';
+    const previous='# An already narrated story';
+    await p.app.vault.create('Data/text-machine-2000-01-01.md',previous);
+    const read=p.app.vault.adapter.read;
+    p.app.vault.adapter.read=async path=>path.endsWith('/prompts/sélection.md')
+        ? '{"instructions":"Runtime selection","articles":{{articles}},"previousNewsletters":{{previousNewsletters}}}'
+        : path.endsWith('/prompts/writer.md') ? '{"instructions":"My runtime prompt","articles":{{articles}}}' : read(path);
+    const generate=p.generate;let checked=false;
+    p.generate=async(connection,system,input,...rest)=>{
+        if(input.startsWith('{') && JSON.parse(input).instructions==='My runtime prompt') {
+            checked=true;
+            assert.ok(system.includes(previous));
+            assert.ok(system.includes('do not retell a familiar anecdote'));
+            assert.ok(!Object.hasOwn(JSON.parse(input),'previousNewsletters'));
+        }
+        return generate(connection,system,input,...rest);
+    };
+    await p.writeNewsletter();
+    assert.equal(checked,true);
+});
+
+test('an unsuccessful priority retrieval reports a network failure and continues with verified sources',async()=>{
+    const {p,contents,entries,seen}=await newsletterFixture();
+    p.settings.imageMode='none';p.readBlocked=async()=>[];
+    const chosen={...entries[0],id:4,url:'https://poetry.example/network-error',title:'Priority',content:'',status:'forbidden'};
+    contents.set(p.dataPath,JSON.stringify({version:1,nextId:5,articles:[...entries,chosen]}));
+    await p.app.vault.create('Data/text-machine-'+p.newsletter.day()+'.md','**[Priority]('+chosen.url+')**');
+    p.loadPage=async()=>{throw new Error('Simulated transport failure');};
+    const progress=[];
+    await p.writeNewsletter(message=>progress.push(message));
+    assert.deepEqual(seen.at(-1).articles.map(article=>article.id),[1,2]);
+    assert.ok(progress.some(message=>message.includes('Full text still unavailable')));
+});
+
+test('hiding and reopening the run restores progress, streamed text and model without restarting work',async()=>{
+    const {p,obsidian}=await newsletterFixture();
+    const element=(tag='',options={})=>({tag,text:options.text || '',children:[],scrollHeight:0,scrollTop:0,clientHeight:0,
+        addClass(){},empty(){this.children=[];},setText(text){this.text=text;},
+        createEl(tag,options={}){const child=element(tag,options);this.children.push(child);return child;},
+        createDiv(){return this.createEl('div');},createSpan(options={}){return this.createEl('span',options);}});
+    obsidian.Setting=class {addButton(render){render({setButtonText(){return this;},onClick(){return this;}});return this;}};
+    await p.openTextMachine('Data');
+    const dialog=p.runDialog;
+    dialog.contentEl=element();dialog.titleEl=element();
+    dialog.working=true;dialog.controller=new AbortController();
+    const controller=dialog.controller;
+    dialog.render();
+    dialog.showProgress('Collection completed');
+    dialog.showProgress('Before ',true,true);
+    dialog.onClose();
+    dialog.showProgress('Writing in the background');
+    dialog.showProgress('after',true);
+    dialog.showProgress('',false,false,'Codex · configured model');
+    await p.openTextMachine('Data');
+    dialog.onOpen();
+    assert.equal(p.runDialog,dialog);
+    assert.equal(dialog.controller,controller);assert.equal(controller.signal.aborted,false);
+    assert.equal(dialog.statusEl.text,'Writing in the background');
+    assert.equal(dialog.outputEl.text,'Before after');
+    assert.ok(dialog.modelEl.text.includes('Codex · configured model'));
+    assert.deepEqual(dialog.logEl.children.filter(child=>child.tag==='p').map(child=>child.text),['Collection completed','Writing in the background']);
+    dialog.render();
+    assert.equal(dialog.outputEl.text,'Before after');
+    assert.equal(dialog.logEl.children.filter(child=>child.tag==='p').length,2);
+    dialog.working=false;dialog.onClose();
+});
+
+test('a hidden run announces the saved newsletter path when generation completes',async()=>{
+    const {p,obsidian}=await newsletterFixture();
+    const notices=[];
+    obsidian.Notice=class {constructor(message){notices.push(message);}};
+    await p.openTextMachine('Data');
+    const dialog=p.runDialog;dialog.render=()=>{};
+    let release;
+    const pending=new Promise(resolve=>{release=resolve;});
+    const path='Data/text-machine-'+p.newsletter.day()+'.md';
+    const work=dialog.perform(async()=>{await pending;dialog.result='Collection completed';dialog.notePath=path;},false);
+    dialog.onClose();release();await work;
+    assert.deepEqual(notices,[p.i18n.t('newsletterCreated',{path})]);
+    assert.equal(p.runDialog,null);
 });

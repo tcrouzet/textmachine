@@ -901,3 +901,64 @@ test('brief translation receives publication history to reject repeated intervie
     assert.ok(request.system.includes('Return null for both title and category'));
     assert.deepEqual(JSON.parse(request.input).map(row=>row.id),[1,2]);
 });
+
+test('selection receives editorially removed stories as context without making them candidates or exposing private fields',()=>{
+    const removed=article('Removed story',{id:99,url:'https://original.example/removed',content:'An already covered event.',privateNotes:'Not part of the source',usedAt:'2026-11-01'});
+    const request=selectionRequest('{{articles}}',articles,'English','',[],[],2,[removed]);
+    assert.ok(request.system.includes('An already covered event.'));
+    assert.ok(request.system.includes('including at other URLs'));
+    assert.ok(request.system.includes('independent analysis remains eligible'));
+    assert.ok(!request.system.includes('privateNotes'));
+    assert.ok(!request.system.includes('usedAt'));
+    assert.deepEqual(JSON.parse(request.input).map(row=>row.id),[1,2]);
+    assert.deepEqual(request.schema.properties.selected.items.enum,[1,2]);
+    assert.deepEqual(JSON.parse(request.system.split('\n\n').at(-1)).jsonSchema,request.schema);
+});
+
+test('bold corrections identify only the marked article and preserve underscores inside its URL',()=>{
+    const {emphasizedArticles,struckArticles}=require('../../plugin/newsletter');
+    const url='https://example.com/a__b';
+    const note='* [Keep](https://example.com/keep)\n* **[Priority]('+url+') - [Site](https://example.com/)**\n* [__Other priority__](https://other.example/story)\n* [Keep too](https://example.com/keep-too)';
+    assert.deepEqual(emphasizedArticles([note]),[url,'https://other.example/story']);
+    assert.deepEqual(struckArticles(['~~[Removed]('+url+')~~']),[url]);
+});
+
+test('explicit article choices override automatic reference preferences and classification without reducing diversity',()=>{
+    const {prioritizeReferences}=require('../../plugin/newsletter');
+    const first=article('Automatic',{id:1,url:'https://reference.example/story'});
+    const second=article('Other',{id:2,url:'https://other.example/story'});
+    const chosen=article('Chosen',{id:3,url:'https://poetry.example/story'});
+    const result=prioritizeReferences({selected:[first,second],brief:[],discard:[3]},'reference.example',[chosen],2);
+    assert.deepEqual(result.selected.map(row=>row.id),[3,1]);
+    assert.deepEqual(result.brief.map(row=>row.id),[2]);
+    assert.deepEqual(result.discard,[]);
+    assert.equal(publicationCount(result.selected),2);
+});
+
+test('manual choices from one publication are all kept while another publication remains represented',()=>{
+    const {prioritizeReferences}=require('../../plugin/newsletter');
+    const chosen=[article('One',{id:3}),article('Two',{id:4})];
+    const other=article('Other',{id:2,url:'https://other.example/story'});
+    const result=prioritizeReferences({selected:[other],brief:[],discard:[3,4]},'',chosen,2);
+    assert.deepEqual(result.selected.map(row=>row.id),[3,4,2]);
+    assert.equal(publicationCount(result.selected),2);
+    assert.deepEqual(result.discard,[]);
+});
+
+test('writing receives earlier coverage even when its prompt has no history variable',()=>{
+    const history=[{name:'text-machine-2000-01-01.md',content:'An already narrated anecdote.'}];
+    const request=writerRequest('Write using {{articles}}',articles,history,[],'English');
+    assert.ok(request.system.includes(JSON.stringify(history)));
+    assert.ok(request.system.includes('do not retell a familiar anecdote'));
+    assert.deepEqual(JSON.parse(request.system.split('\n\n').at(-1)).jsonSchema,request.schema);
+    const expanded=writerRequest('{{articles}}\n{{previousNewsletters}}',articles,history,[],'English');
+    assert.ok(expanded.input.includes(JSON.stringify(history)));
+    assert.ok(!expanded.system.includes(JSON.stringify(history)));
+});
+
+test('underscores in a URL destination cannot make an unmarked article a priority',()=>{
+    const {emphasizedArticles}=require('../../plugin/newsletter');
+    const url='https://example.com/a__not_a_choice__b';
+    assert.deepEqual(emphasizedArticles(['[Ordinary title]('+url+')']),[]);
+    assert.deepEqual(emphasizedArticles(['**[Editorial choice]('+url+')**']),[url]);
+});
