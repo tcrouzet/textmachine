@@ -56,6 +56,7 @@ try:
                 return JSON.stringify({selected:schema.properties.selected.items.enum,brief:[],discard:[]});
             };
             p.codex={...p.codex,findCodex:async()=>null,generate:async(_executable,system)=>p.generate(null,system)};
+            p.cli={...p.cli,'claude-code':{...p.cli['claude-code'],find:async()=>null}};
             p.writeNewsletter=async()=>null;
         }""")
         page.evaluate('() => { app.setting.open(); app.setting.openTabById("text-machine"); }')
@@ -268,6 +269,30 @@ try:
         expect(codex_model.locator('option:checked')).to_have_text('codex-fixture (absent de la liste)')
         assert not codex_model.locator('option:checked').evaluate('el => el.disabled')
         assert page.evaluate("app.plugins.plugins['text-machine'].getAIConnection().model") == 'codex-fixture'
+        page.evaluate("""() => {
+            const p = app.plugins.plugins['text-machine'];
+            p.cli = {...p.cli, 'claude-code':{...p.cli['claude-code'], find:async()=>'/fixture/claude',
+                models:async()=>[{value:'opus',label:'Opus fixture',efforts:['low','high']},{value:'plain',label:'Plain fixture',efforts:[]}]}};
+            const tab = app.setting.pluginTabs.find(tab => tab.id === 'text-machine');
+            tab.aiDiscoveryStarted = false;
+            tab.display();
+        }""")
+        claude_model = page.get_by_role('combobox', name='Claude Code : modèle', exact=True)
+        claude_effort = page.get_by_role('combobox', name='Claude Code : effort de raisonnement', exact=True)
+        expect(claude_model.locator('option')).to_have_text(['Modèle configuré par défaut','Opus fixture','Plain fixture'])
+        expect(claude_model).to_be_enabled()
+        expect(claude_effort).to_have_value('low')
+        claude_model.select_option('opus')
+        expect(claude_effort.locator('option')).to_have_text(['Faible','Élevé'])
+        claude_effort.select_option('high')
+        page.wait_for_function("async () => {const d=await app.plugins.plugins['text-machine'].loadData();return d.claudeCodeModel==='opus' && d.claudeCodeEffort==='high';}")
+        default_model = page.get_by_role('combobox', name='Modèle par défaut', exact=True)
+        default_model.select_option('__claude_code__')
+        assert page.evaluate("(({provider,model,effort})=>[provider,model,effort])(app.plugins.plugins['text-machine'].getAIConnection())") == ['claude-code','opus','high']
+        expect(codex_model).to_have_value('codex-fixture')
+        default_model.select_option('__codex__')
+        assert page.evaluate("app.plugins.plugins['text-machine'].getAIConnection().model") == 'codex-fixture'
+        print('Claude Code model and effort verified: discovery, selection, persistence, independence from Codex.', flush=True)
         print('Codex choice verified while loading, after reopening, after catalog failure and when omitted by the catalog.', flush=True)
 
         assert page.get_by_role('button', name='Importer le JSON', exact=True).count() == 0

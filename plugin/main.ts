@@ -122,7 +122,8 @@ export default class TextMachine extends Plugin {
         this.settings.debug=storedSettings.debug===true;
         this.settings.keepUnread=typeof storedSettings.keepUnread==='boolean' ? storedSettings.keepUnread : storedSettings.debug===true;
         this.settings.imageMode=readImageMode(storedSettings.imageMode,legacyImages);
-        this.settings.codexEffort=/^[a-z][a-z0-9_-]{0,31}$/.test(this.settings.codexEffort.trim()) ? this.settings.codexEffort.trim() : this.ai.defaults.codexEffort;
+        for (const key of ['codexEffort','claudeCodeEffort'] as const)
+            this.settings[key]=/^[a-z][a-z0-9_-]{0,31}$/.test(this.settings[key].trim()) ? this.settings[key].trim() : this.ai.defaults[key];
         this.settings.newsletters=readProfiles(storedSettings.newsletters,this.settings);
         if (this.settings.activeNewsletter && !this.settings.newsletters.some(profile=>profile.id===this.settings.activeNewsletter)) throw new Error(t('invalidNewsletters'));
         this.settings.activeNewsletter ||= this.settings.newsletters[0].id;
@@ -276,7 +277,7 @@ export default class TextMachine extends Plugin {
         if (connection.provider==='claude-code') {
             const result=await this.cli[connection.provider].call({system:request.schema
                 ? request.system+'\n\nReturn only JSON matching this schema: '+JSON.stringify(request.schema) : request.system,
-                userText:request.input, model:connection.model, signal, onModel:model=>progress?.('',false,false,'Claude Code · '+model)});
+                userText:request.input, model:connection.model, effort:connection.effort, signal, onModel:model=>progress?.('',false,false,'Claude Code · '+model)});
             if (result.error || result.text===null) throw new Error(result.error ?? t('newsletterInvalid'));
             return result.text;
         }
@@ -524,7 +525,7 @@ export default class TextMachine extends Plugin {
         for (let offset=0;offset<candidates.length;offset+=100) {
             const batch=candidates.slice(offset,offset+100);
             const request=this.newsletter.titleRequest(prompt,batch,this.settings.newsletterLanguage);
-            progress?.(t('newsletterFilteringTitles',{current:offset+batch.length,total:candidates.length}),false,false,provider+' · '+(connection.model || t('aiDefaultCodexModel')));
+            progress?.(t('newsletterFilteringTitles',{current:offset+batch.length,total:candidates.length}),false,false,provider+' · '+(connection.model || t('aiDefaultCliModel')));
             const response=await this.generateRequest(request,connection,signal,progress);
             check();
             for (const id of this.newsletter.parseSelection(response,batch).discard) discard.add(id);
@@ -891,7 +892,7 @@ export default class TextMachine extends Plugin {
                 if (!connection) {
                     connection=this.getAIConnection();
                     const provider=connection.provider==='claude-code' ? 'Claude Code' : connection.provider==='codex' ? 'Codex' : connection.provider==='anthropic' ? 'Anthropic' : connection.baseUrl ? t('aiLocalServer') : 'OpenAI';
-                    progress?.('',false,false,provider+' · '+(connection.model || t('aiDefaultCodexModel')));
+                    progress?.('',false,false,provider+' · '+(connection.model || t('aiDefaultCliModel')));
                 }
                 const response=await this.generateRequest(request,connection,controller.signal,progress);
                 check();return response;
@@ -1094,7 +1095,7 @@ export default class TextMachine extends Plugin {
             if (!connection) {
                 connection = this.getAIConnection();
                 const provider = connection.provider==='claude-code' ? 'Claude Code' : connection.provider==='codex' ? 'Codex' : connection.provider==='anthropic' ? 'Anthropic' : connection.baseUrl ? t('aiLocalServer') : 'OpenAI';
-                progress?.('',false,false,provider+' · '+(connection.model || t('aiDefaultCodexModel')));
+                progress?.('',false,false,provider+' · '+(connection.model || t('aiDefaultCliModel')));
             }
             const report: Progress = (message,stream,reset,model) => {
                 if (model) progress?.(message,stream,reset,model);
@@ -1726,11 +1727,11 @@ export class GmailSettings extends PluginSettingTab {
     progress = '';
     aiError = '';
     aiLoading = false;
-    aiModelsLoaded = false;
     aiDiscoveryStarted = false;
     aiDiscoveryComplete = false;
-    codexPath: string | null = null;
-    codexModels: Model[] = [];
+    clis: Record<'codex' | 'claudeCode',{path: string | null; models: Model[]; loaded: boolean}> = {
+        codex:{path:null,models:[],loaded:false}, claudeCode:{path:null,models:[],loaded:false},
+    };
     aiCustom = false;
 
     constructor(app: App, plugin: TextMachine) {

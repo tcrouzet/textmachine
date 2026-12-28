@@ -1,12 +1,14 @@
 import { Platform } from "obsidian";
 import { hasResponseText } from "./clean";
+import type { Model } from "./contracts";
 
 export const CLAUDE_CODE_MODEL = "__claude_code__";
 interface LaunchOptions { executable?: string; signal?: AbortSignal }
-interface SessionOptions extends LaunchOptions { system: string; model?: string; onModel?: (model: string) => void }
+interface SessionOptions extends LaunchOptions { system: string; model?: string; effort?: string; onModel?: (model: string) => void }
 type Reply = { text: string | null; error: string | null };
+type ModelsReply = Reply & { models?: Model[] };
 export type ClaudeCodeRevision = (text: string) => Promise<{ text: string; error: string | null }>;
-type Task = ({ kind: "version" } & LaunchOptions) | ({ kind: "auth" } & LaunchOptions) | ({ kind: "text"; userText: string } & SessionOptions) | ({ kind: "session"; work: (revise: ClaudeCodeRevision) => Promise<void> } & SessionOptions);
+type Task = ({ kind: "version" } & LaunchOptions) | ({ kind: "auth" } & LaunchOptions) | ({ kind: "models" } & LaunchOptions) | ({ kind: "text"; userText: string } & SessionOptions) | ({ kind: "session"; work: (revise: ClaudeCodeRevision) => Promise<void> } & SessionOptions);
 const cancellations = new Set<() => void>();
 
 export function cancelClaudeCode(): void { for (const cancel of cancellations) cancel(); }
@@ -51,6 +53,29 @@ export async function testClaudeCode(executable = "", signal?: AbortSignal): Pro
 	return number;
 }
 
+function claudeModels(value: unknown): Model[] {
+	if (!Array.isArray(value)) throw new Error("Liste des modèles absente. Mets Claude Code à jour.");
+	const models = new Map<string, Model>();
+	for (const entry of value as unknown[]) {
+		const model = (entry ?? {}) as Record<string, unknown>;
+		if (typeof model.value !== "string" || !model.value.trim() || model.value.length > 200
+			|| typeof model.displayName !== "string" || !model.displayName.trim() || model.displayName.length > 200) throw new Error("Liste des modèles invalide.");
+		// Ne pas passer de modèle utilise déjà celui du compte ; « default » ferait doublon.
+		if (model.value === "default") continue;
+		const efforts = model.supportedEffortLevels ?? [];
+		if (!Array.isArray(efforts) || efforts.some(effort => typeof effort !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/u.test(effort))) throw new Error("Efforts de raisonnement invalides.");
+		models.set(model.value, { value: model.value, label: model.displayName, efforts: [...new Set(efforts as string[])] });
+	}
+	return [...models.values()];
+}
+
+/** Modèles proposés au compte par le CLI, sans lancer de génération. `efforts` est vide si le modèle n’en accepte aucun. */
+export async function listClaudeCodeModels(executable = "", signal?: AbortSignal): Promise<Model[]> {
+	const result = await runClaudeCode({ kind: "models", executable, signal });
+	if (result.error || !result.models) throw new Error(result.error ?? "Claude Code : liste des modèles absente.");
+	return result.models;
+}
+
 export function callClaudeCode(opts: SessionOptions & { userText: string }): Promise<Reply> { return runClaudeCode({ ...opts, kind: "text" }); }
 
 export async function withClaudeCodeSession(opts: SessionOptions, work: (revise: ClaudeCodeRevision) => Promise<void>): Promise<void> {
@@ -66,14 +91,14 @@ export async function reviseChunkWithClaudeCode(chunk: string, system: string, o
 	return claudeRevision(chunk, await callClaudeCode({ ...opts, system, userText: chunk }));
 }
 
-async function runClaudeCode(opts: Task): Promise<Reply> {
+async function runClaudeCode(opts: Task): Promise<ModelsReply> {
 	if (!Platform.isDesktop) return { text: null, error: "Claude Code est disponible uniquement sur ordinateur." };
 	let child: import("child_process").ChildProcessWithoutNullStreams | undefined;
 	let hostProcess: typeof import("process") | undefined;
 	let buffer = "", stopped = false, failure: string | null = null;
 	let complete: ((reply: Reply) => void) | undefined;
-	let finish: (reply: Reply) => void = () => {};
-	const ended = new Promise<Reply>(resolve => { finish = resolve; });
+	let finish: (reply: ModelsReply) => void = () => {};
+	const ended = new Promise<ModelsReply>(resolve => { finish = resolve; });
 	const fail = (message: string) => {
 		stopped = true;
 		failure = message;
@@ -93,6 +118,12 @@ async function runClaudeCode(opts: Task): Promise<Reply> {
 			if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Message invalide.");
 			const message = value as Record<string, unknown>;
 			if (message.type === "control_request") throw new Error("Demande d’outil ou d’autorisation inattendue.");
+			if (message.type === "control_response" && opts.kind === "models") {
+				const response = (message.response ?? {}) as { subtype?: unknown; response?: { models?: unknown } };
+				if (response.subtype !== "success") throw new Error("Liste des modèles refusée. Mets Claude Code à jour.");
+				finish({ text: null, error: null, models: claudeModels(response.response?.models) });
+				return;
+			}
 			if (message.type === "system" && message.subtype === "init") {
 				if (!Array.isArray(message.tools) || message.tools.length || !Array.isArray(message.mcp_servers) || message.mcp_servers.length) throw new Error("Les outils de Claude Code n’ont pas été désactivés.");
 				if (typeof message.model === "string" && "onModel" in opts) opts.onModel?.(message.model);
@@ -124,8 +155,8 @@ async function runClaudeCode(opts: Task): Promise<Reply> {
 			"--tools", "", "--disallowedTools", "*", "--permission-mode", "dontAsk",
 			"--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: {} }),
 			"--no-session-persistence", "--no-chrome", "--disable-slash-commands",
-			"--system-prompt", `${opts.system}\nChaque message contient un nouveau texte indépendant. Réponds uniquement à ce texte, sans reprendre les textes précédents et sans utiliser d’outils.`,
-			...(opts.model ? ["--model", opts.model] : []),
+			...(opts.kind === "models" ? [] : ["--system-prompt", `${opts.system}\nChaque message contient un nouveau texte indépendant. Réponds uniquement à ce texte, sans reprendre les textes précédents et sans utiliser d’outils.`,
+				...(opts.model ? ["--model", opts.model] : []), ...(opts.effort ? ["--effort", opts.effort] : [])]),
 		];
 		child = spawn(executable, args, { cwd: tmpdir(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32", env: { ...process.env, DISABLE_AUTOUPDATER: "1" } });
 		child.once("error", () => fail("Impossible de lancer Claude Code. Vérifie son chemin et sa version dans les réglages."));
@@ -152,6 +183,10 @@ async function runClaudeCode(opts: Task): Promise<Reply> {
 			}
 		});
 		if (diagnostic) { child.stdin.end(); return await ended; }
+		if (opts.kind === "models") {
+			child.stdin.write(`${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`);
+			return await ended;
+		}
 		const runTurn = (text: string): Promise<Reply> => {
 			if (stopped) return Promise.resolve({ text: null, error: failure });
 			if (complete) throw new Error("Une requête Claude Code est déjà en cours.");

@@ -28,6 +28,8 @@ export interface Settings extends NewsletterSettings {
     aiModel: string;
     codexModel: string;
     codexEffort: string;
+    claudeCodeModel: string;
+    claudeCodeEffort: string;
     localAIServer: string;
     localAIModel: string;
     anthropicSecretId?: string;

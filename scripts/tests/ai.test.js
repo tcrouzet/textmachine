@@ -48,7 +48,7 @@ test('Codex discovery bypasses npm launchers and executes the native binary with
 });
 
 test('same model catalog and provider priorities as Finition', () => {
-    assert.deepEqual(getConnection(settings({aiModel:'__claude_code__',localAIServer:'bad'}),()=>assert.fail('API key read')),{provider:'claude-code',apiKey:'',model:''});
+    assert.deepEqual(getConnection(settings({aiModel:'__claude_code__',localAIServer:'bad'}),()=>assert.fail('API key read')),{provider:'claude-code',apiKey:'',model:'',effort:'low'});
     assert.equal(defaults.aiModel,models[0].value);
     const key = provider => provider + '-fixture';
     assert.equal(getConnection(settings({aiModel:'claude-example'}),key).provider,'anthropic');
@@ -65,6 +65,14 @@ test('Codex keeps the chosen effort and rejects invalid values without reading A
     for (const effort of ['', 'high effort', 'HIGH', 'x'.repeat(33)])
         assert.throws(()=>getConnection(settings({aiModel:CODEX_MODEL,codexEffort:effort}),secret),/reasoning effort/);
     assert.equal(getConnection(settings({aiModel:'gpt-example',codexEffort:'high'}),()=> 'fixture').effort,undefined);
+});
+
+test('Claude Code uses its own model and effort, independently of Codex',()=>{
+    const secret=()=>assert.fail('Claude Code must not read API keys');
+    const chosen={aiModel:'__claude_code__',claudeCodeModel:' opus ',claudeCodeEffort:' high ',codexModel:'other',codexEffort:'medium'};
+    assert.deepEqual(getConnection(settings(chosen),secret),{provider:'claude-code',apiKey:'',model:'opus',effort:'high'});
+    assert.equal(getConnection(settings({...chosen,aiModel:CODEX_MODEL}),secret).model,'other');
+    assert.throws(()=>getConnection(settings({...chosen,claudeCodeEffort:'HIGH'}),secret),/Claude Code reasoning effort/);
 });
 
 test('invalid local configuration fails without cloud fallback, and missing cloud keys fail', () => {

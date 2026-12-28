@@ -45,7 +45,9 @@ test('Claude Code receives text, structured output instructions and cancellation
     let input;
     p.cli={'claude-code':{call:async options=>{input=options;return {text:'{"ok":true}',error:null};}}};
     const request={system:'Instructions',input:'Article',schema:{type:'object'}};
-    assert.equal(await p.generateRequest(request,{provider:'claude-code',model:''},signal),'{"ok":true}');
+    assert.equal(await p.generateRequest(request,{provider:'claude-code',model:'opus',effort:'high'},signal),'{"ok":true}');
+    assert.equal(input.model,'opus');
+    assert.equal(input.effort,'high');
     assert.equal(input.userText,request.input);
     assert.ok(input.system.includes(JSON.stringify(request.schema)));
     assert.equal(input.signal,signal);
@@ -3325,13 +3327,13 @@ test('cancelling image generation prevents any late note or status write',async(
     assert.equal([...contents.keys()].filter(path=>/\/text-machine-\d{4}-\d{2}-\d{2}\.md$/.test(path) || path.endsWith('.png')).length,0);
 });
 
-test('Codex effort defaults to low and survives reload with validation',async()=>{
+test('CLI efforts default to low and survive reload with validation',async()=>{
     const {p}=await fixture();
-    assert.equal(p.settings.codexEffort,'low');
-    for (const [value,expected] of [[' medium ','medium'],['ultra','ultra'],['','low'],['invalid effort','low'],[null,'low'],[12,'low']]) {
-        p.savedSettings={...p.settings,codexEffort:value};
+    for (const key of ['codexEffort','claudeCodeEffort']) assert.equal(p.settings[key],'low');
+    for (const key of ['codexEffort','claudeCodeEffort']) for (const [value,expected] of [[' medium ','medium'],['ultra','ultra'],['','low'],['invalid effort','low'],[null,'low'],[12,'low']]) {
+        p.savedSettings={...p.settings,[key]:value};
         await p.onload();
-        assert.equal(p.settings.codexEffort,expected);
+        assert.equal(p.settings[key],expected);
     }
 });
 
@@ -3361,6 +3363,7 @@ test('the debug section has an independent test menu toggle that persists across
 test('settings definitions are searchable without IO and redraw uses the declarative API when available',async()=>{
     const {p,obsidian}=await fixture();
     p.codex={...p.codex,findCodex:()=>assert.fail('Definitions must not discover Codex')};
+    p.cli={'claude-code':{find:()=>assert.fail('Definitions must not discover Claude Code')}};
     p.request=()=>assert.fail('Definitions must not request a network resource');
     const tab=p.settingsTab;
     const definitions=tab.getSettingDefinitions();

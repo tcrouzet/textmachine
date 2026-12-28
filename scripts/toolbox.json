@@ -1,9 +1,9 @@
 {
   "files": {
     "LICENSE": "c1470897e226ad82595355fa93966d409105bb7da68b8aed69ef8a622d7e3ef4",
-    "src/ai/claude-code.ts": "5a8dd32058a4550fc47960c3ec9297897ae01103cf6fed1a387270f660453c51",
+    "src/ai/claude-code.ts": "979a97661e68d640e5f84c5e75a12c60d37fa2f56714533af7cd5e43ccc03a6c",
     "src/ai/clean.ts": "96e1fc00a7216bf76c6da6f87338cc640dc4b8093aa2be4b3c856dee8f51401f",
-    "src/ai/cli.ts": "8a4ae7e13d9fba73b64840d0418e2b852910198b6e34bde609cb78ff68d5e00a",
+    "src/ai/cli.ts": "d7f111909e0b4b5926de801451796fe8de0a33038a12cb355d8ab765c5ad251e",
     "src/ai/codex-executable.ts": "10e911ccecbb517c089b4ce3fb1a18cdb2c17e4dcbf85154a3e712799d672855",
     "src/ai/codex-generation.ts": "ab773db61d88cdaea81f426de1f0571d72a15f594d17e988056d8de59f09534d",
     "src/ai/codex-native.ts": "2721ad42ccc76455d80f436d287ead2e293f16e16b2976ba5fdcc11dc296587a",
