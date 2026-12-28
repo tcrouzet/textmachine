@@ -2,9 +2,11 @@ import {t} from '../i18n';
 import models from './models.json';
 import {Settings, AIProvider, Connection} from '../types';
 const CODEX_MODEL = '__codex__';
+export const CLAUDE_CODE_MODEL = '__claude_code__';
 const defaults = {aiModel:models[0].value, codexModel:'', codexEffort:'low', localAIServer:'', localAIModel:''};
 
 function getConnection(settings: Settings, secrets: (provider: AIProvider)=>string): Connection {
+    if (settings.aiModel === CLAUDE_CODE_MODEL) return {provider:'claude-code',apiKey:'',model:''};
     if (settings.aiModel === CODEX_MODEL) {
         const effort=settings.codexEffort.trim();
         if (!/^[a-z][a-z0-9_-]{0,31}$/.test(effort)) throw new Error(t('aiCodexEffortInvalid'));

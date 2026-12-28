@@ -11,10 +11,12 @@ import * as crawler from './crawler';
 import * as browser from './browser';
 import * as ai from './ai/config';
 import * as codex from './ai/codex';
+import {cli} from './obsidian-toolbox/src/ai/cli';
 import {renderAI} from './ai/settings';
-import {Settings, NewsletterProfile, Account, Label, Progress, Action, AIProvider, Article, FeedEntry, Model, SettingRow, SettingsGroup, errorOf, record} from './types';
+import {Settings, NewsletterProfile, Account, Label, Progress, Action, AIProvider, Article, FeedEntry, Model, Connection, SettingRow, SettingsGroup, errorOf, record} from './types';
 import {newsletterDefaults,newsletterValues,newsletterProfiles,readProfiles,readImageMode,foldersOverlap} from './profiles';
 import * as newsletter from './newsletter';
+import * as revision from './revision';
 import * as generation from './ai/generate';
 import * as imageGeneration from './ai/image';
 import {correctNewsletterPunctuation} from './punctuation';
@@ -27,11 +29,12 @@ import imagePrompt from '../prompts/image.md';
 import rewriterPrompt from '../prompts/rewriter.md';
 import brefPrompt from '../prompts/bref.md';
 import selectionPrompt from '../prompts/sélection.md';
+import correctionPrompt from '../prompts/correction.md';
 import titlesPrompt from '../prompts/titres.md';
 import textMachineIcon from '../icon.svg';
 const {t} = i18n;
 const prompts = {'titres.md':titlesPrompt,'sélection.md':selectionPrompt,'writer.md':writerPrompt,'bref.md':brefPrompt,
-    'rewriter.md':rewriterPrompt,'publisher.md':publisherPrompt,'image.md':imagePrompt};
+    'rewriter.md':rewriterPrompt,'publisher.md':publisherPrompt,'image.md':imagePrompt,'correction.md':correctionPrompt};
 type PromptName = keyof typeof prompts;
 interface PromptDefinition {file: PromptName | 'newsletter.md'; name: string; desc: string; variables: string}
 interface SourceAttempt {
@@ -70,6 +73,7 @@ export default class TextMachine extends Plugin {
     crawler = crawler;
     ai = ai;
     codex = codex;
+    cli = cli;
     newsletter = newsletter;
     generate = generation.generate;
     createIllustration = createIllustration;
@@ -268,6 +272,19 @@ export default class TextMachine extends Plugin {
         return this.ai.getConnection(this.settings, (provider: AIProvider) => this.getAIKey(provider));
     }
 
+    async generateRequest(request: {system: string;input: string;schema?: object}, connection: Connection, signal: AbortSignal, progress?: Progress) {
+        if (connection.provider==='claude-code') {
+            const result=await this.cli[connection.provider].call({system:request.schema
+                ? request.system+'\n\nReturn only JSON matching this schema: '+JSON.stringify(request.schema) : request.system,
+                userText:request.input, model:connection.model, signal, onModel:model=>progress?.('',false,false,'Claude Code · '+model)});
+            if (result.error || result.text===null) throw new Error(result.error ?? t('newsletterInvalid'));
+            return result.text;
+        }
+        return connection.provider==='codex'
+            ? this.codex.generate(await this.codex.findCodex(),request.system,request.input,connection.model,signal,progress,request.schema,undefined,connection.effort)
+            : this.generate(connection,request.system,request.input,this.requestAI,signal,progress);
+    }
+
     get isConnected() {
         return !!(this.client && this.account?.email && this.account?.refreshToken
             && this.account.clientId === this.oauth?.clientId && !this.authorizationRequired
@@ -383,6 +400,12 @@ export default class TextMachine extends Plugin {
         return file;
     }
 
+    get currentEdition(): TFile | null {
+        if (!this.dataReady) return null;
+        const file=this.app.vault.getAbstractFileByPath(this.settings.outputFolder+'/text-machine-'+this.newsletter.day()+'.md');
+        return file instanceof TFile ? file : null;
+    }
+
     async ensureData(folderPath = this.settings.outputFolder) {
         const vault = this.app.vault;
         if (typeof folderPath !== 'string' || !folderPath || (folderPath && folderPath.split('/').some(part => !part || part === '.' || part === '..' || /[\\:]/.test(part)))) {
@@ -495,16 +518,14 @@ export default class TextMachine extends Plugin {
         const candidates=articles.filter(article=>!this.titleChecks.has(key(article)));
         if (!candidates.length) return discard;
         const connection=this.getAIConnection(),originals=new Map(candidates.map(article=>[article.id,article]));
-        const provider=connection.provider==='codex' ? 'Codex' : connection.provider==='anthropic' ? 'Anthropic' : connection.baseUrl ? t('aiLocalServer') : 'OpenAI';
+        const provider=connection.provider==='claude-code' ? 'Claude Code' : connection.provider==='codex' ? 'Codex' : connection.provider==='anthropic' ? 'Anthropic' : connection.baseUrl ? t('aiLocalServer') : 'OpenAI';
         const check=()=>{if (this.disposed || signal.aborted) throw new Error(t('newsletterCancelled'));};
         check();
         for (let offset=0;offset<candidates.length;offset+=100) {
             const batch=candidates.slice(offset,offset+100);
             const request=this.newsletter.titleRequest(prompt,batch,this.settings.newsletterLanguage);
             progress?.(t('newsletterFilteringTitles',{current:offset+batch.length,total:candidates.length}),false,false,provider+' · '+(connection.model || t('aiDefaultCodexModel')));
-            const response=connection.provider==='codex'
-                ? await this.codex.generate(await this.codex.findCodex(),request.system,request.input,connection.model,signal,progress,request.schema,undefined,connection.effort)
-                : await this.generate(connection,request.system,request.input,this.requestAI,signal,progress);
+            const response=await this.generateRequest(request,connection,signal,progress);
             check();
             for (const id of this.newsletter.parseSelection(response,batch).discard) discard.add(id);
         }
@@ -793,6 +814,7 @@ export default class TextMachine extends Plugin {
             case 'publisher.md': this.newsletter.publisherRequest(text,[],language); break;
             case 'bref.md': this.newsletter.briefRequest(text,[],language); break;
             case 'rewriter.md': this.newsletter.renderPrompt(text,{language,AuthorFeed:'[]',recentPosts:'[]'}); break;
+            case 'correction.md': this.newsletter.renderPrompt(text,{language,newsletter:'',paragraphs:'[]',articles:'[]',required:'[]',preferred:'[]',previousNewsletters:'[]'}); break;
             case 'image.md': this.newsletter.renderPrompt(text,{language}); break;
             case 'newsletter.md':
                 this.newsletter.renderNewsletter(text,{title:'Title',chapeau:'Introduction',paragraphs:['Article'],image:null,
@@ -817,7 +839,135 @@ export default class TextMachine extends Plugin {
         } finally {this.busy=false;}
     }
 
-    async writeNewsletter(progress?: Progress, testWriting=false) {
+    async reviseNewsletter(file: TFile, progress?: Progress) {
+        const controller=this.aiController=new AbortController();
+        const check=()=>{if (this.disposed || controller.signal.aborted) throw new Error(t('newsletterCancelled'));};
+        try {
+            const vault=this.app.vault,log=this.dataFile,day=this.newsletter.day();
+            const original=await vault.read(file),data=await vault.read(log),articles=this.articles.parseData(data).articles;
+            check();
+            const edition=revision.readEdition(original,articles);
+            const selectionPath=this.settings.outputFolder+'/selection-text-machine-'+day+'.json';
+            const selectionFile=vault.getAbstractFileByPath(selectionPath);
+            const saved=selectionFile instanceof TFile ? record(JSON.parse(await vault.read(selectionFile))) : {};
+            const urls=(value: unknown)=>Array.isArray(value) ? value.filter((url): url is string=>typeof url==='string' && !!this.articles.articleUrl(url)) : [];
+            const excludedUrls=[...new Set([...this.newsletter.struckArticles([original]),...urls(saved.excluded)])];
+            const excludedKeys=new Set(excludedUrls.map(revision.citationKey));
+            const excluded=new Set(articles.filter(article=>excludedKeys.has(revision.citationKey(article.url))).map(article=>article.id));
+            const markedPreferred=this.newsletter.emphasizedArticles([original]).filter(url=>!excludedKeys.has(revision.citationKey(url)));
+            const preferredUrls=[...new Set([...markedPreferred,...urls(saved.preferred)])]
+                .filter(url=>!excludedKeys.has(revision.citationKey(url)));
+            const mainIds=new Set(edition.paragraphs.flatMap(paragraph=>paragraph.ids));
+            const required=edition.paragraphs.filter(paragraph=>paragraph.struck.length || paragraph.ids.some(id=>excluded.has(id))).map(paragraph=>paragraph.index);
+            const replacements=new Set(edition.paragraphs.filter(paragraph=>required.includes(paragraph.index)).flatMap(paragraph=>paragraph.ids.filter(id=>excluded.has(id)))).size;
+            const folder=vault.getAbstractFileByPath(this.settings.outputFolder);
+            if (!(folder instanceof TFolder)) throw new Error(t('createFolderFirst'));
+            const previous=await Promise.all(folder.children.filter((note): note is TFile=>note instanceof TFile
+                && /^text-machine-\d{4}-\d{2}-\d{2}(?:-\d+)?\.md$/.test(note.name) && note.name.slice('text-machine-'.length,'text-machine-'.length+10)<day)
+                .map(async note=>({name:note.name,content:await vault.read(note)})));
+            const published=new Set(this.articles.extractLinks({payload:{},labelIds:[],bodies:[{type:'text/plain',text:previous.map(note=>note.content).join('\n')}]}).map(link=>revision.citationKey(link.url)));
+            const lastEdition=previous.map(note=>note.name.slice('text-machine-'.length,'text-machine-'.length+10)).sort().pop() || '';
+            const available=this.newsletter.availableArticles(data,this.settings.excludedSources,day,[original],lastEdition,published)
+                .filter(article=>!excluded.has(article.id) && !this.newsletter.isAuthorSource(article.url,this.settings.authorFeeds,[]));
+            const preferred=preferredUrls.flatMap(url=>articles.filter(article=>revision.citationKey(article.url)===revision.citationKey(url)
+                && article.status==='' && article.content.trim() && (mainIds.has(article.id) || available.some(item=>item.id===article.id))));
+            const preferredIds=new Set(preferred.map(article=>article.id));
+            const priorityChanged=preferred.length>0 && (markedPreferred.length>0 || !edition.paragraphs[0].ids.includes(preferred[0].id));
+            for (const url of preferredUrls) {
+                if (!preferred.some(article=>revision.citationKey(article.url)===revision.citationKey(url)))
+                    throw new Error(t('preferredArticleUnavailable',{title:url}));
+            }
+            const briefIds=new Set([...revision.sourceIds(original,articles).filter(id=>!mainIds.has(id)),...(Array.isArray(record(saved.selection).brief) ? record(saved.selection).brief as number[] : [])]);
+            const discarded=new Set(Array.isArray(record(saved.selection).discard) ? record(saved.selection).discard as number[] : []);
+            const alternatives=available.filter(article=>!mainIds.has(article.id) && (!discarded.has(article.id) || preferredIds.has(article.id)));
+            const curated=alternatives.filter(article=>briefIds.has(article.id) || preferredIds.has(article.id));
+            const candidates=!replacements && preferred.every(article=>mainIds.has(article.id)) ? [] : curated.length>=replacements ? curated : alternatives;
+            const sources=[...articles.filter(article=>mainIds.has(article.id) && !excluded.has(article.id)),...candidates];
+            if (candidates.length<replacements) throw new Error(t('revisionNoReplacement'));
+            const language=this.settings.newsletterLanguage.trim() || 'français';
+            let connection: Connection | undefined;
+            const respond=async(request: {system: string;input: string;schema?: object})=>{
+                check();
+                if (!connection) {
+                    connection=this.getAIConnection();
+                    const provider=connection.provider==='claude-code' ? 'Claude Code' : connection.provider==='codex' ? 'Codex' : connection.provider==='anthropic' ? 'Anthropic' : connection.baseUrl ? t('aiLocalServer') : 'OpenAI';
+                    progress?.('',false,false,provider+' · '+(connection.model || t('aiDefaultCodexModel')));
+                }
+                const response=await this.generateRequest(request,connection,controller.signal,progress);
+                check();return response;
+            };
+            progress?.(t('newsletterRewriting'));
+            const annotations=revision.sourceIds(original,articles).some(id=>excluded.has(id)) || preferred.length>0 || edition.titleStruck || edition.chapeauStruck || edition.chapeau<0;
+            const bodyUnchanged=annotations && !required.length && preferred.every(article=>mainIds.has(article.id));
+            const correction=bodyUnchanged ? {changes:[]} : revision.parseCorrection(
+                await respond(revision.correctionRequest(await this.readPrompt('correction.md'),original,edition,sources,required,preferred.map(article=>article.id),language,previous)),
+                edition,articles,required,preferred.map(article=>article.id),excluded,new Set(sources.map(article=>article.id)));
+            this.newsletter.assertNoAuthorSources(correction.changes.map(change=>change.text),this.settings.authorFeeds,[]);
+            const result=revision.applyCorrection(edition,correction.changes,articles,excluded,language,this.settings.imageMode==='extracted',preferred);
+            if (result.main.length<this.settings.commentedArticles)
+                throw new Error(t('newsletterNotEnoughRelevantSources',{count:result.main.length,minimum:this.settings.commentedArticles}));
+            const first=correction.changes.find(change=>change.index===0);
+            const replacedOpening=first?.articleId!=null && !edition.paragraphs[0].ids.includes(first.articleId);
+            if (priorityChanged || replacedOpening || edition.titleStruck || edition.chapeauStruck || edition.chapeau<0) {
+                const opening=revision.readEdition(result.parts.join(''),articles),lead=opening.paragraphs[0];
+                progress?.(t('newsletterPublishing'));
+                const request=this.newsletter.publisherRequest(await this.readPrompt('publisher.md'),[lead.text],language,preferred);
+                const retained: Record<string,string>={};
+                if (!priorityChanged && !replacedOpening) {
+                    if (!edition.titleStruck) retained.title=opening.parts[opening.title].replace(/^#\s+/,'');
+                    if (!edition.chapeauStruck && opening.chapeau>=0) retained.chapeau=opening.parts[opening.chapeau].trim().replace(/^\*|\*$/g,'');
+                    if (!edition.titleStruck || !edition.chapeauStruck) retained.firstParagraph=lead.text;
+                }
+                if (Object.keys(retained).length) request.system+='\n\n'+t('publicationRetainFields')+'\n'+JSON.stringify(retained);
+                const protectedText=edition.paragraphs.filter(paragraph=>paragraph.struck.length && paragraph.ids.some(id=>lead.ids.includes(id))
+                    && !paragraph.ids.some(id=>excluded.has(id))).flatMap(paragraph=>revision.retainedText(paragraph).map(text=>text.trim()).filter(Boolean));
+                if (protectedText.length) request.system+='\n\n'+t('publicationPreserve')+'\n'+JSON.stringify(protectedText);
+                let header;
+                try {header=this.newsletter.parsePublisher(await respond(request),lead.text);}
+                catch (caught) {
+                    if (errorOf(caught).code!=='CHAPEAU_TOO_LONG') throw caught;
+                    progress?.(t('newsletterShorteningChapeau'));
+                    header=this.newsletter.parsePublisher(await respond({...request,system:request.system+'\n\n'+t('publicationShorten')}),lead.text);
+                }
+                if (Object.entries(retained).some(([field,text])=>header[field as keyof typeof header]!==text)) throw new Error(t('revisionInvalid'));
+                if (protectedText.some(text=>!header.firstParagraph.includes(text))) throw new Error(t('revisionInvalid'));
+                this.newsletter.assertNoAuthorSources([header.title,header.chapeau,header.firstParagraph],this.settings.authorFeeds,[]);
+                const escape=(text: string)=>correctNewsletterPunctuation(text,language).replace(/[\r\n]+/g,' ').replace(/[\\`*_[\]<>]/g,'\\$&');
+                if (priorityChanged || replacedOpening || edition.titleStruck) opening.parts[opening.title]='# '+escape(header.title);
+                if (priorityChanged || replacedOpening || edition.chapeauStruck || opening.chapeau<0) {
+                    const chapeau='*'+escape(header.chapeau)+'*';
+                    if (opening.chapeau>=0) opening.parts[opening.chapeau]=chapeau;
+                    else opening.parts[opening.title]+='\n\n'+chapeau;
+                }
+                if (priorityChanged || replacedOpening || (edition.titleStruck && edition.chapeauStruck)) opening.parts[lead.part]=correctNewsletterPunctuation(header.firstParagraph,language);
+                result.parts=opening.parts;
+            }
+            if (result.demoted.length) {
+                const brief=this.newsletter.parseBrief(await respond(this.newsletter.briefRequest(await this.readPrompt('bref.md'),result.demoted,language,previous)),result.demoted);
+                revision.appendBrief(result.parts,brief,revision.readEdition(result.parts.join(''),articles).paragraphs.at(-1)!.part);
+            }
+            const markdown=result.parts.join('');
+            check();
+            if (vault.getAbstractFileByPath(file.path)!==file) throw new Error(t('revisionChanged'));
+            await vault.process(file,current=>{
+                if (current!==original) throw new Error(t('revisionChanged'));
+                return markdown;
+            });
+            const cited=new Set(revision.sourceIds(markdown,articles));
+            const snapshot=articles.filter(article=>cited.has(article.id) || mainIds.has(article.id) || excluded.has(article.id));
+            try {await vault.process(log,current=>this.newsletter.applyStatuses(current,snapshot,{used:articles.filter(article=>cited.has(article.id) || excluded.has(article.id)).map(article=>article.url),discard:[]},day));}
+            catch {throw new Error(t('newsletterStatusFailed',{path:file.path}));}
+            const selection=JSON.stringify({key:'revision',excluded:excludedUrls,preferred:preferredUrls,selection:{selected:result.main.map(article=>article.id),
+                brief:[...cited].filter(id=>!result.main.some(article=>article.id===id)),discard:[]}},null,2)+'\n';
+            if (selectionFile instanceof TFile) await vault.modify(selectionFile,selection);
+            else if (!selectionFile) await vault.create(selectionPath,selection);
+            try {await this.app.workspace.getLeaf(false).openFile(file);}
+            catch {new Notice(t('newsletterCreated',{path:file.path}));}
+            return file;
+        } finally {if (this.aiController===controller) this.aiController=null;}
+    }
+
+    async writeNewsletter(progress?: Progress, testWriting=false, freshSelection=false) {
         if (!this.dataReady) throw new Error(t('createFolderFirst'));
         if (testWriting && !this.settings.debug) throw new Error(t('testWritingDebugOnly'));
         const vault = this.app.vault;
@@ -829,6 +979,7 @@ export default class TextMachine extends Plugin {
         const commentedArticles=this.settings.commentedArticles;
         const language = this.settings.newsletterLanguage.trim() || 'français';
         let connection: ReturnType<typeof ai.getConnection> | undefined;
+        let preferred: Article[]=[];
         const folder = vault.getAbstractFileByPath(this.settings.outputFolder);
         if (!(folder instanceof TFolder)) throw new Error(t('createFolderFirst'));
         const notes = folder.children.filter((file): file is TFile => file instanceof TFile && /^text-machine-\d{4}-\d{2}-\d{2}(?:-\d+)?\.md$/.test(file.name));
@@ -856,7 +1007,7 @@ export default class TextMachine extends Plugin {
                 ? urls.filter((url): url is string=>typeof url==='string' && !!this.articles.articleUrl(url)) : [])])];
         const excluded=new Set(excludedUrls.map(citationKey));
         const preferredUrls=[...new Set([...this.newsletter.emphasizedArticles(corrections),
-            ...(Array.isArray(saved.preferred) ? saved.preferred.filter((url): url is string=>typeof url==='string' && !!this.articles.articleUrl(url)) : [])])]
+            ...(!freshSelection && Array.isArray(saved.preferred) ? saved.preferred.filter((url): url is string=>typeof url==='string' && !!this.articles.articleUrl(url)) : [])])]
             .filter(url=>!excluded.has(citationKey(url)));
         const preferredKeys=new Set(preferredUrls.map(citationKey));
         if (!testWriting) await vault.process(log,text=>{
@@ -942,16 +1093,14 @@ export default class TextMachine extends Plugin {
         const respond = async (request: {system: string; input: string; schema?: object}, feedback?: Progress) => {
             if (!connection) {
                 connection = this.getAIConnection();
-                const provider = connection.provider==='codex' ? 'Codex' : connection.provider==='anthropic' ? 'Anthropic' : connection.baseUrl ? t('aiLocalServer') : 'OpenAI';
+                const provider = connection.provider==='claude-code' ? 'Claude Code' : connection.provider==='codex' ? 'Codex' : connection.provider==='anthropic' ? 'Anthropic' : connection.baseUrl ? t('aiLocalServer') : 'OpenAI';
                 progress?.('',false,false,provider+' · '+(connection.model || t('aiDefaultCodexModel')));
             }
             const report: Progress = (message,stream,reset,model) => {
                 if (model) progress?.(message,stream,reset,model);
                 else feedback?.(message,stream,reset);
             };
-            const response=connection.provider==='codex'
-                ? await this.codex.generate(await this.codex.findCodex(),request.system,request.input,connection.model,controller.signal,report,request.schema,undefined,connection.effort)
-                : await this.generate(connection,request.system,request.input,this.requestAI,controller.signal,report);
+            const response=await this.generateRequest(request,connection,controller.signal,report);
             check();
             return response;
         };
@@ -1017,7 +1166,7 @@ export default class TextMachine extends Plugin {
                 [...pending,...brief].map(({id,url,title,status,content,publish,authors,source})=>({id,url,title,status,content,publish,authors,source})).sort((a,b)=>a.id-b.id),
             ])).digest('hex');
             let selection: ReturnType<typeof newsletter.parseSelection> | undefined=replay;
-            if (!selection && savedSelection instanceof TFile) {
+            if (!freshSelection && !selection && savedSelection instanceof TFile) {
                 if (saved.key===selectionKey()) selection=this.newsletter.parseSelection(JSON.stringify(saved.selection),pending);
             }
             draftStage=t('promptTitles');
@@ -1030,7 +1179,7 @@ export default class TextMachine extends Plugin {
             if (pending.length<commentedArticles)
                 throw minimumError(t('newsletterNotEnoughRelevantSources',{count:pending.length,minimum:commentedArticles}));
             if (pending.length) {
-                const preferred=pending.filter(article=>preferredKeys.has(citationKey(article.url)));
+                preferred=preferredUrls.flatMap(url=>pending.filter(article=>citationKey(article.url)===citationKey(url)));
                 progress?.(t('newsletterReadingContext'));
                 check();
                 const select=async(correction = '')=>this.newsletter.prioritizeReferences(await this.newsletter.selectArticles(pending,articles=>{
@@ -1062,7 +1211,7 @@ export default class TextMachine extends Plugin {
                 if (selection.selected.length) {
                     draftStage=t('promptWriter');
                     progress?.(t('newsletterWriting'));
-                    const request=this.newsletter.writerRequest(prompt,selection.selected,previous,authorPosts || [],language,this.settings.referenceSources,commentedArticles);
+                    const request=this.newsletter.writerRequest(prompt,selection.selected,previous,authorPosts || [],language,this.settings.referenceSources,commentedArticles,preferred);
                     let editorial;
                     try {editorial=this.newsletter.parseWriter(await respond(request,progress),selection.selected,commentedArticles);}
                     catch (caught) {
@@ -1126,7 +1275,8 @@ export default class TextMachine extends Plugin {
             }
             if (result.used.length) {
                 progress?.(t('newsletterPublishing'));
-                const request=this.newsletter.publisherRequest(await readPrompt('publisher.md'),result.paragraphs,language);
+                result.paragraphs=this.newsletter.prioritizeParagraphs(result.paragraphs,preferred);
+                const request=this.newsletter.publisherRequest(await readPrompt('publisher.md'),result.paragraphs,language,preferred);
                 const published=await publication(request,text=>this.newsletter.parsePublisher(text,result.paragraphs[0]));
                 this.newsletter.assertNoAuthorSources([published.title,published.chapeau,published.firstParagraph],this.settings.authorFeeds,authorPosts);
                 result.title=published.title;
@@ -1322,12 +1472,14 @@ class TextMachineRun extends Modal {
         const p = this.plugin;
         if (this.closed || p.disposed) return;
         this.render();
-        if (this.testWriting) {
+        const existing=p.currentEdition;
+        if (this.testWriting || existing) {
             await this.perform(async()=>{
                 this.startClock();
-                const note=await p.writeNewsletter((message,stream,reset,model)=>this.showProgress(message,stream,reset,model),true);
+                const progress: Progress=(message,stream,reset,model)=>this.showProgress(message,stream,reset,model);
+                const note=this.testWriting ? await p.writeNewsletter(progress,true) : await p.reviseNewsletter(existing!,progress);
                 this.notePath=note?.path || '';
-                if (note) this.result=t('testWritingComplete');
+                if (note) this.result=this.testWriting ? t('testWritingComplete') : t('newsletterRevisionSaved');
             },false);
             return;
         }
@@ -1341,7 +1493,7 @@ class TextMachineRun extends Modal {
             this.startClock();
             const collected = await p.importUnread(progress,this.controller!.signal);
             if (p.disposed || this.controller!.signal.aborted) return;
-            const note = await p.writeNewsletter(progress);
+            const note = await p.writeNewsletter(progress,false,true);
             this.result = collected;
             this.notePath = note?.path || '';
         }, false);
@@ -1409,12 +1561,20 @@ class TextMachineRun extends Modal {
         this.clockEl=el.createEl('p',{cls:'setting-item-description',attr:{role:'timer','aria-live':'off'}});
         this.clockEl.hidden=true;
         if (this.elapsed!==null) this.updateClock();
-        if (this.error) el.createEl('p', {text:this.error, attr:{role:'alert'}});
+        if (this.error) {
+            const message=this.error;
+            el.createDiv({attr:{role:'alert'}}).createEl('textarea',{text:message,cls:'text-machine-run-error',
+                attr:{readonly:'',rows:'4','aria-label':t('generationError')}});
+            new Setting(el).addButton(button=>button.setButtonText(t('copyError')).onClick(async()=>{
+                try {await navigator.clipboard.writeText(message);button.setButtonText(t('copied'));}
+                catch {new Notice(t('copyErrorFailed'));}
+            }));
+        }
         if (this.working) {
             const activity = el.createDiv('text-machine-activity');
             const spinner = activity.createSpan({cls:'text-machine-spinner',attr:{'aria-hidden':'true'}});
             setIcon(spinner,'loader-circle');
-            this.statusEl = activity.createSpan({text:this.testWriting ? t('newsletterWriting') : p.isConnected && p.settings.labelId ? t('readingUnread') : p.settings.includeFeeds.trim() ? t('readingFeeds') : t('finishInBrowser'),attr:{role:'status'}});
+            this.statusEl = activity.createSpan({text:p.currentEdition && !this.testWriting ? t('newsletterRewriting') : this.testWriting ? t('newsletterWriting') : p.isConnected && p.settings.labelId ? t('readingUnread') : p.settings.includeFeeds.trim() ? t('readingFeeds') : t('finishInBrowser'),attr:{role:'status'}});
             this.logEl = el.createDiv({cls:'text-machine-run-log',attr:{role:'log','aria-label':t('activityLog'),'aria-live':'off',tabindex:'0'}});
             this.aiText='';
             this.outputEl=undefined;
@@ -1427,7 +1587,7 @@ class TextMachineRun extends Modal {
             if (this.notePath) el.createEl('p',{text:t('newsletterCreated',{path:this.notePath}),attr:{role:'status'}});
             return;
         }
-        if (this.testWriting) {
+        if (this.testWriting || p.currentEdition) {
             new Setting(el).addButton(button=>button.setButtonText(t('retry')).setCta().onClick(()=>this.advance()));
             return;
         }
@@ -1936,6 +2096,7 @@ export class GmailSettings extends PluginSettingTab {
             {file:'sélection.md',name:t('promptSelection'),desc:t('promptSelectionDescription'),variables:'{{language}}, {{commentedArticles}}, {{articles}}, {{now}}, {{previousNewsletters}}, {{AuthorFeed}}'},
             {file:'writer.md',name:t('promptWriter'),desc:t('promptWriterDescription'),variables:'{{language}}, {{commentedArticles}}, {{articles}}, {{previousNewsletters}}, {{AuthorFeed}}'},
             {file:'bref.md',name:t('promptBrief'),desc:t('promptBriefDescription'),variables:'{{language}}'},
+            {file:'correction.md',name:t('promptCorrection'),desc:t('promptCorrectionDescription'),variables:'{{language}}, {{newsletter}}, {{paragraphs}}, {{required}}, {{preferred}}, {{articles}}, {{previousNewsletters}}'},
             {file:'rewriter.md',name:t('promptRewriter'),desc:t('promptRewriterDescription'),variables:'{{language}}, {{AuthorFeed}}'},
             {file:'publisher.md',name:t('promptPublisher'),desc:t('promptPublisherDescription'),variables:'{{language}}, {{article}}'},
             {file:'image.md',name:t('promptImage'),desc:t('promptImageDescription'),variables:'{{language}}'},

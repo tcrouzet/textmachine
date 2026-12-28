@@ -1,3 +1,4 @@
+import {postAI} from './provider-request';
 
 import {array,record} from '../common';
 import type {Connection,HttpOptions,HttpResponse,Progress,StreamRequest,Translate} from './contracts';
@@ -14,16 +15,11 @@ async function generate(connection: Connection, system: string, input: string, r
         ? [{type:'image',source:{type:'url',url:imageUrl}},{type:'text',text:input}]
         : [{type:'text',text:input},{type:'image_url',image_url:{url:imageUrl,detail:'high'}}]) : input;
     const responseInput = imageUrl ? [{role:'user',content:[{type:'input_text',text:input},{type:'input_image',image_url:imageUrl,detail:'high'}]}] : input;
-    const options: HttpOptions = {
-        url:anthropic ? 'https://api.anthropic.com/v1/messages' : local ? connection.baseUrl + '/chat/completions' : 'https://api.openai.com/v1/responses',
-        method:'POST', contentType:'application/json', throw:false,
-        headers:anthropic ? {'x-api-key':connection.apiKey,'anthropic-version':'2023-06-01'} : local ? {} : {Authorization:'Bearer '+connection.apiKey},
-        body:JSON.stringify(anthropic ? {model:connection.model, stream:true, max_tokens:8192, system, messages:[{role:'user',content:userContent}]}
+    const body = anthropic ? {model:connection.model, stream:true, max_tokens:8192, system, messages:[{role:'user',content:userContent}]}
             : local ? {model:connection.model,max_tokens:8192,stream:true,messages:[{role:'system',content:system},{role:'user',content:userContent}]}
-                : {model:connection.model,instructions:system,input:responseInput,stream:true,max_output_tokens:8192,store:false}),
-    };
+                : {model:connection.model,instructions:system,input:responseInput,stream:true,max_output_tokens:8192,store:false};
     const stream = parseStream(connection,progress);
-    const response = await requestWithSignal(options,options=>request(options,stream.push,signal),signal);
+    const response = await postAI(anthropic ? 'messages' : local ? 'chat/completions' : 'responses',connection.apiKey,connection.baseUrl,body,options=>requestWithSignal(options,opts=>request(opts,stream.push,signal),signal));
     if (signal?.aborted) throw new Error(t('newsletterCancelled'));
     if (response.status < 200 || response.status >= 300) throw new Error(t('newsletterApiFailed',{provider,status:response.status}));
     let value: unknown;

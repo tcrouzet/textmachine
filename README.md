@@ -110,9 +110,10 @@ Les réglages reprennent le fonctionnement de Finition :
 
 - **OpenAI ou Anthropic** : choisir ou créer une clé dans le gestionnaire de secrets d’Obsidian, puis sélectionner le modèle. Les champs affichent les références des clés, partageables avec d’autres plugins.
 - **Codex** : installer et connecter Codex CLI sur la machine. TextMachine propose les modèles disponibles et leur effort de raisonnement. Ce choix reste propre au plugin.
+- **Claude Code** : sélectionner Claude Code comme modèle de texte. Le plugin utilise le compte du CLI local pour envoyer les titres, les articles et les consignes à Claude, sans clé API distincte. Ce choix ne génère pas d’illustrations.
 - **Serveur local compatible OpenAI** : renseigner son adresse et le nom du modèle déjà installé sur ce serveur.
 
-Codex est prioritaire lorsqu’il est choisi ; sinon, un serveur local renseigné prend la priorité sur le modèle cloud. Une erreur ne provoque pas de bascule automatique vers un autre fournisseur. L’illustration nécessite toujours une clé OpenAI lorsqu’elle doit être générée.
+Codex ou Claude Code est prioritaire lorsqu’il est choisi ; sinon, un serveur local renseigné prend la priorité sur le modèle cloud. Une erreur ne provoque pas de bascule automatique vers un autre fournisseur. Pour générer une illustration, choisir Codex ou un modèle OpenAI compatible.
 
 ## Confidentialité et publication
 

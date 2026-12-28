@@ -40,12 +40,23 @@ async function fixture(initialSecrets = {}) {
     return {p,context,profile,stored:()=>JSON.parse(secret),obsidian,events,layoutReady:()=>layoutReady()};
 }
 
+test('Claude Code receives text, structured output instructions and cancellation without contacting Codex',async()=>{
+    const {p}=await fixture(), signal=new AbortController().signal;
+    let input;
+    p.cli={'claude-code':{call:async options=>{input=options;return {text:'{"ok":true}',error:null};}}};
+    const request={system:'Instructions',input:'Article',schema:{type:'object'}};
+    assert.equal(await p.generateRequest(request,{provider:'claude-code',model:''},signal),'{"ok":true}');
+    assert.equal(input.userText,request.input);
+    assert.ok(input.system.includes(JSON.stringify(request.schema)));
+    assert.equal(input.signal,signal);
+});
+
 test('prompt editing reads bundled defaults without writing and saves each stage independently',async()=>{
     const {p}=await fixture();
     const files=new Map(),folders=new Set();
     p.app.vault.adapter={exists:async path=>files.has(path) || folders.has(path),read:async path=>files.get(path),
         mkdir:async path=>folders.add(path),write:async(path,text)=>files.set(path,text)};
-    for (const file of ['titres.md','sélection.md','writer.md','bref.md','rewriter.md','publisher.md','image.md']) {
+    for (const file of ['titres.md','sélection.md','writer.md','bref.md','rewriter.md','publisher.md','image.md','correction.md']) {
         const original=await p.readPrompt(file);
         assert.equal(original,require('node:fs').readFileSync(path.join(root,'prompts',file),'utf8'));
         assert.ok(!files.has('./prompts/'+file));
@@ -54,7 +65,7 @@ test('prompt editing reads bundled defaults without writing and saves each stage
         assert.equal(await p.readPrompt(file),custom);
         assert.equal(files.get('./prompts/'+file),custom);
     }
-    assert.equal(files.size,7);
+    assert.equal(files.size,8);
     assert.deepEqual([...folders],['./prompts']);
 });
 
@@ -63,7 +74,7 @@ test('invalid prompt variables and missing required inputs cannot overwrite a sa
     const files=new Map();
     p.app.vault.adapter={exists:async path=>files.has(path),read:async path=>files.get(path),
         mkdir:async()=>{},write:async(path,text)=>files.set(path,text)};
-    for (const file of ['titres.md','sélection.md','writer.md','bref.md','rewriter.md','publisher.md','image.md']) {
+    for (const file of ['titres.md','sélection.md','writer.md','bref.md','rewriter.md','publisher.md','image.md','correction.md']) {
         const original=await p.readPrompt(file);
         files.set('./prompts/'+file,original);
         const invalidPrompts=[['   ',p.i18n.t('newsletterPromptEmpty',{file})],
@@ -292,6 +303,7 @@ async function newsletterFixture() {
             : path.endsWith('/prompts/publisher.md') ? 'Runtime publisher in {{language}}.\n{{article}}'
             : path.endsWith('/prompts/verifier.md') ? '{"instructions":"Runtime verifier","newsletter":{{newsletter}},"articles":{{articles}},"language":"{{language}}"}'
             : path.endsWith('/prompts/image.md') ? 'Image caption in {{language}}'
+                : path.endsWith('/prompts/correction.md') ? require('node:fs').readFileSync(require('node:path').join(root,'prompts/correction.md'),'utf8')
                 : path.endsWith('/prompts/rewriter.md') ? 'Runtime rewriter {{language}}'
                     : path.endsWith('/prompts/bref.md') ? 'Runtime brief {{language}}'
                         : path.endsWith('/prompts/sélection.md') ? '{"instructions":"Runtime selection","language":"{{language}}","commentedArticles":{{commentedArticles}},"articles":{{articles}}}'
@@ -381,7 +393,7 @@ test('newsletter profiles preserve existing settings and independent prompts acr
     assert.equal(p.settings.outputFolder,'');
     assert.equal(p.settings.includeFeeds,'');assert.equal(p.settings.labelId,'');
     assert.equal(await p.readPrompt('writer.md'),original);
-    assert.equal(Object.keys(created.prompts).length,8);
+    assert.equal(Object.keys(created.prompts).length,9);
     const custom=original.replace('My runtime prompt','My runtime prompt","tone":"Second edition');
     await p.savePrompt('writer.md',custom,original);
     const template=await p.readPrompt('newsletter.md');
@@ -686,11 +698,12 @@ test('without any older newsletter all dated sources can return, and a failed ru
     assert.deepEqual(seen[0].articles.map(article=>article.id),[1,3]);
 });
 
-function withStages(p, writer) {
+function withStages(p, writer, publication) {
     const generate=p.generate;
     return async(...args)=>{
         let context;
         try {context=JSON.parse(args[2]);} catch { /* Revisions contain plain prose. */ }
+        if (args[2].startsWith('Runtime publisher') && publication) return JSON.stringify({...publication,firstParagraph:args[2].slice(args[2].indexOf('\n')+1)});
         if (args[2].startsWith('Runtime publisher') || ['Runtime titles','Runtime selection','Runtime verifier'].includes(context?.instructions)) return generate(...args);
         const response=await writer(...args);
         if (context?.instructions==='My runtime prompt') {
@@ -963,7 +976,8 @@ test('publisher finalizes the opening before image generation while preserving s
         if (input.startsWith('Runtime publisher')) {
             stages.push('publisher');
             assert.equal(contents.get(p.dataPath),before);
-            assert.ok(input.includes('Revised first paragraph.\n\nSecond paragraph.'));
+            assert.ok(input.includes('Revised first paragraph.'));
+            assert.ok(!input.includes('Second paragraph.'));
             assert.ok(!input.includes('Article summary.'));
             assert.ok(!input.includes('A new newsletter'));
             assert.deepEqual(JSON.parse(system.split('\n\n').at(-1)).jsonSchema,require('../../models/publisher.json'));
@@ -4130,4 +4144,479 @@ test('a hidden run announces the saved newsletter path when generation completes
     dialog.onClose();release();await work;
     assert.deepEqual(notices,[p.i18n.t('newsletterCreated',{path})]);
     assert.equal(p.runDialog,null);
+});
+
+async function revisionFixture() {
+    const state=await newsletterFixture(),{p,entries,contents}=state;
+    Object.assign(state.publisher,{title:'Priority article',chapeau:'The editorial priority leads.'});
+    p.settings.imageMode='none';
+    const replacement={...entries[0],id:4,title:'A practical new source',url:'https://replacement.example/practice',content:'Cached replacement text.'};
+    contents.set(p.dataPath,JSON.stringify({version:1,nextId:5,articles:[...entries,replacement]}));
+    const first='My corrected first paragraph from [Source 1]('+entries[0].url+').';
+    const second='Second paragraph from [Source 2]('+entries[1].url+').';
+    const markdown='# My edited title\n\n*My edited introduction.*\n\n'+first+'\n\n~~'+second+'~~\n\n### In brief\n\n* **[Priority]('+replacement.url+')** ⊞\n\nMy own footer.\n';
+    const note=await p.app.vault.create('Data/text-machine-'+p.newsletter.day()+'.md',markdown);
+    const corrected='A replacement from [New source]('+replacement.url+').';
+    const correction={changes:[{index:1,articleId:4,text:corrected}]};
+    for (const method of ['importUnread','crawlArticles','filterTitles','readAuthorFeeds','loadPage']) p[method]=async()=>{throw new Error('Unexpected collection: '+method);};
+    return {...state,replacement,first,second,markdown,note,corrected,correction};
+}
+
+test('relaunching an existing newsletter corrects only the marked paragraph, without collecting or rereading sources',async()=>{
+    const {p,note,contents,first,corrected,correction,files}=await revisionFixture();
+    p.account=null;p.settings.includeFeeds='';p.settings.labelId='';
+    let calls=0;
+    p.generate=withStages(p,async(connection,system,input)=>{
+        calls++;assert.equal(connection.model,'fixture');
+        assert.ok(system.includes(p.i18n.t('correctionContract')));
+        assert.ok(input.includes(first));assert.ok(input.includes('Cached replacement text.'));
+        return JSON.stringify(correction);
+    });
+    await p.openTextMachine('Data');
+    const dialog=p.runDialog;dialog.render=()=>{};
+    await dialog.advance();dialog.onClose();
+    assert.equal(dialog.error,'');assert.equal(dialog.notePath,note.path);
+    assert.equal(calls,1);
+    const saved=contents.get(note.path);
+    assert.ok(saved.startsWith('# Priority article\n\n*The editorial priority leads.*\n\n'+corrected));
+    assert.ok(saved.includes(first));
+    assert.ok(saved.includes(corrected));assert.ok(saved.endsWith('My own footer.\n'));
+    assert.ok(!saved.includes('~~') && !saved.includes('other.example/another'));
+    assert.ok(!saved.includes('* **[Priority]'));
+    const data=JSON.parse(contents.get(p.dataPath));
+    assert.equal(data.articles.find(article=>article.id===2).usedAt,p.newsletter.day());
+    assert.equal(data.articles.find(article=>article.id===4).usedAt,p.newsletter.day());
+    assert.equal(data.articles.find(article=>article.id===3).usedAt,'unknown');
+    assert.ok(![...files.keys()].some(path=>path.includes('brouillon') || path.includes('revision-')));
+    assert.deepEqual(JSON.parse(contents.get('Data/selection-text-machine-'+p.newsletter.day()+'.json')).selection.selected,[4,1]);
+});
+
+test('an unmarked existing newsletter uses copyediting and keeps its original sources',async()=>{
+    const {p,note,contents,markdown,first}=await revisionFixture();
+    contents.set(note.path,markdown.replace(/~~|\*\*/g,''));
+    p.generate=withStages(p,async()=>JSON.stringify({changes:[{index:0,articleId:1,text:first+' More precise.'}]}),{title:null,chapeau:null});
+    await p.reviseNewsletter(note);
+    assert.ok(contents.get(note.path).includes(first+' More precise.'));
+    assert.ok(contents.get(note.path).includes('other.example/another'));
+    assert.ok(contents.get(note.path).includes('* [Priority]'));
+});
+
+test('a crossed-out brief item is removed without an AI call or rewriting the article',async()=>{
+    const {p,note,contents,markdown}=await revisionFixture();
+    const original=markdown.replace(/~~|\*\*/g,'').replace('* [Priority]', '* ~~[Priority]').replace(') ⊞',')~~ ⊞');
+    contents.set(note.path,original);
+    p.generate=withStages(p,async()=>{throw new Error('Unexpected AI call');});
+    await p.reviseNewsletter(note);
+    assert.equal(contents.get(note.path),original.replace('* ~~[Priority](https://replacement.example/practice)~~ ⊞',''));
+});
+
+test('a replacement of the opening paragraph updates its title and introduction, using the configured Codex model',async()=>{
+    const {p,note,contents,first,second,replacement}=await revisionFixture();
+    const original='# Original title\n\n*Original introduction.*\n\n~~'+first+'~~\n\n'+second;
+    contents.set(note.path,original);
+    p.getAIConnection=()=>({provider:'codex',model:'chosen-codex',effort:'high'});
+    p.codex={...p.codex,findCodex:async()=>'/fixture/codex',generate:async(executable,system,input,model,signal,progress,schema,_cwd,effort)=>{
+        assert.equal(executable,'/fixture/codex');assert.equal(model,'chosen-codex');assert.equal(effort,'high');
+        if (input.startsWith('Runtime publisher')) return JSON.stringify({title:'New heading',chapeau:'A precise introduction.',firstParagraph:input.slice(input.indexOf('\n')+1)});
+        assert.deepEqual(Array.from(schema.properties.changes.items.properties.index.enum),[0]);
+        return JSON.stringify({changes:[{index:0,articleId:replacement.id,text:'New opening from [Source]('+replacement.url+').'}]});
+    }};
+    await p.reviseNewsletter(note);
+    assert.ok(contents.get(note.path).startsWith('# New heading\n\n*A precise introduction.*'));
+    assert.ok(contents.get(note.path).endsWith(second));
+});
+
+test('invalid correction, cancellation and concurrent note changes preserve user data',async()=>{
+    for (const failure of ['invalid','cancel','edited','deleted']) {
+        const {p,note,contents,files,markdown,correction}=await revisionFixture();
+        const before=contents.get(p.dataPath);
+        p.generate=withStages(p,async()=>{
+            if (failure==='cancel') p.aiController.abort();
+            if (failure==='edited') contents.set(note.path,markdown+'New manual edit.');
+            if (failure==='deleted') files.delete(note.path);
+            return failure==='invalid' ? 'Not JSON' : JSON.stringify(correction);
+        });
+        await assert.rejects(p.reviseNewsletter(note),/correction does not preserve|cancelled|changed or was deleted/);
+        assert.equal(contents.get(p.dataPath),before);
+        assert.equal(contents.get(note.path),markdown+(failure==='edited' ? 'New manual edit.' : ''));
+        if (failure==='deleted') assert.equal(files.has(note.path),false);
+        assert.equal(p.aiController,null);
+    }
+});
+
+test('revision refuses unavailable full texts and insufficient article counts without changing the note',async()=>{
+    for (const failure of ['unavailable','minimum']) {
+        const {p,note,contents,markdown,correction}=await revisionFixture();
+        if (failure==='unavailable') {
+            const data=JSON.parse(contents.get(p.dataPath));
+            data.articles.find(article=>article.id===4).content='';
+            contents.set(p.dataPath,JSON.stringify(data));
+        } else p.settings.commentedArticles=3;
+        const dataBefore=contents.get(p.dataPath);
+        p.generate=withStages(p,async()=>JSON.stringify(correction));
+        await assert.rejects(p.reviseNewsletter(note),error=>error.message===(failure==='unavailable'
+            ? p.i18n.t('preferredArticleUnavailable',{title:'https://replacement.example/practice'})
+            : p.i18n.t('newsletterNotEnoughRelevantSources',{count:2,minimum:3})));
+        assert.equal(contents.get(note.path),markdown);
+        assert.equal(contents.get(p.dataPath),dataBefore);
+    }
+});
+
+test('deleting today’s newsletter triggers collection and a fresh selection despite the saved selection cache',async()=>{
+    const {p,files,contents}=await newsletterFixture();
+    p.settings.imageMode='none';p.account.scope=p.gmail.SCOPE;
+    let selections=0,collections=0;
+    const generate=p.generate;
+    p.generate=async(connection,system,input,...rest)=>{
+        if (input.startsWith('{') && JSON.parse(input).instructions==='Runtime selection') selections++;
+        return generate(connection,system,input,...rest);
+    };
+    const note=await p.writeNewsletter();
+    assert.equal(selections,1);
+    files.delete(note.path);contents.delete(note.path);
+    files.get('Data').children=files.get('Data').children.filter(file=>file!==note);
+    p.importUnread=async()=>{collections++;return 'Collected';};
+    p.reviseNewsletter=async()=>{throw new Error('Unexpected revision');};
+    await p.openTextMachine('Data');
+    const dialog=p.runDialog;dialog.render=()=>{};
+    await dialog.advance();dialog.onClose();
+    assert.equal(dialog.error,'');assert.equal(collections,1);assert.equal(selections,2);
+    assert.ok(files.has(note.path));
+});
+
+test('a bold priority replaces a source and moves the replaced source into the brief',async()=>{
+    const {p,note,contents,markdown,correction,corrected}=await revisionFixture();
+    contents.set(note.path,markdown.replace(/~~/g,''));
+    let calls=0;
+    p.generate=withStages(p,async(_connection,system,input)=>{
+        calls++;
+        if (system.startsWith('Runtime brief')) return JSON.stringify({titles:JSON.parse(input).map(({id})=>({id,title:'Translated former main source',category:'Practice'}))});
+        return JSON.stringify(correction);
+    });
+    await p.reviseNewsletter(note);
+    const saved=contents.get(note.path);
+    assert.equal(calls,2);assert.ok(saved.includes(corrected));
+    assert.ok(saved.includes('[Translated former main source](https://other.example/another)'));
+    assert.equal(saved.match(/### In brief/g).length,1);
+    assert.ok(!saved.includes('* **[Priority]'));
+});
+
+test('one cached replacement can replace multiple paragraphs referring to the same crossed-out source',async()=>{
+    const {p,note,contents,first,second,replacement}=await revisionFixture();
+    contents.set(note.path,'# Title\n\n*Introduction.*\n\n'+first+'\n\n~~'+second+'~~\n\n~~'+second+' Continued.~~');
+    p.generate=withStages(p,async()=>JSON.stringify({changes:[1,2].map(index=>({index,articleId:replacement.id,text:'Replacement '+index+' [Source]('+replacement.url+').'}))}),{title:null,chapeau:null});
+    await p.reviseNewsletter(note);
+    assert.ok(contents.get(note.path).includes('Replacement 1'));
+    assert.ok(contents.get(note.path).includes('Replacement 2'));
+});
+
+test('sources already cited in previous editions are not offered as revision replacements',async()=>{
+    const {p,note,contents,markdown,replacement}=await revisionFixture();
+    const previous=new Date();previous.setDate(previous.getDate()-1);
+    await p.app.vault.create('Data/text-machine-'+p.newsletter.day(previous)+'.md','# Previous edition\n\n[Previously published]('+replacement.url+')');
+    contents.set(note.path,markdown.replace(/\*\*/g,''));
+    p.generate=withStages(p,async()=>{throw new Error('Unexpected generation without a replacement');});
+    await assert.rejects(p.reviseNewsletter(note),/No replacement with cached full text/);
+    assert.equal(contents.get(note.path),markdown.replace(/\*\*/g,''));
+});
+
+test('revision does not reconsider discarded sources unless explicitly prioritized by the user',async()=>{
+    const {p,note,contents,markdown,correction}=await revisionFixture();
+    await p.app.vault.create('Data/selection-text-machine-'+p.newsletter.day()+'.json',JSON.stringify({selection:{selected:[1,2],brief:[],discard:[4]}}));
+    contents.set(note.path,markdown.replace(/\*\*/g,''));
+    p.generate=withStages(p,async()=>{throw new Error('Unexpected discarded source');});
+    await assert.rejects(p.reviseNewsletter(note),/No replacement with cached full text/);
+    contents.set(note.path,markdown);
+    p.generate=withStages(p,async()=>JSON.stringify(correction));
+    await p.reviseNewsletter(note);
+    assert.ok(contents.get(note.path).includes('replacement.example/practice'));
+});
+
+test('a rejected lead, title and introduction are rewritten without replacing the retained article or its illustration',async()=>{
+    const {p,note,contents,first,second,entries}=await revisionFixture();
+    const image='[![Original source caption](https://example.com/photo.jpg)]('+entries[0].url+')';
+    const original='# ~~Rejected title~~\n\n~~*Rejected introduction.*~~\n\n~~An anecdote already covered.~~ '+first+'\n\n'+image+'\n\n'+second+'\n\nMy footer.';
+    contents.set(note.path,original);
+    let calls=0;
+    p.generate=withStages(p,async(_connection,system,input)=>{
+        calls++;
+        assert.ok(system.includes(p.i18n.t('correctionContract')));
+        assert.ok(input.includes('"rejected":["An anecdote already covered."]'));
+        assert.ok(!input.includes('"titleStruck"'));
+        assert.ok(!input.includes('Cached replacement text.'));
+        return JSON.stringify({changes:[{index:0,articleId:1,text:'A different opening. '+first}]});
+    },{title:'A new angle',chapeau:'A precise introduction.'});
+    await p.reviseNewsletter(note);
+    const result=contents.get(note.path);
+    assert.equal(calls,1);
+    assert.ok(result.startsWith('# A new angle\n\n*A precise introduction.*'));
+    assert.ok(result.includes('A different opening. '+first));
+    assert.ok(result.includes(image));assert.ok(result.endsWith(second+'\n\nMy footer.'));
+    assert.ok(!result.includes('An anecdote already covered.') && !result.includes('~~'));
+    const saved=JSON.parse(contents.get('Data/selection-text-machine-'+p.newsletter.day()+'.json'));
+    assert.deepEqual(saved.excluded,[]);assert.deepEqual(saved.selection.selected,[1,2]);
+});
+
+test('title-only and introduction-only annotations do not require changing the source or the other header field',async()=>{
+    for (const field of ['title','chapeau']) {
+        const {p,note,contents,first,second}=await revisionFixture();
+        const original=(field==='title' ? '# ~~Rejected title~~' : '# Preserved title')+'\n\n'+(field==='chapeau' ? '~~*Rejected introduction.*~~' : '*Preserved introduction.*')+'\n\n'+first+'\n\n'+second;
+        contents.set(note.path,original);
+        p.generate=withStages(p,async()=>JSON.stringify({changes:[]}),{title:field==='title' ? 'A new title' : 'Preserved title',chapeau:field==='chapeau' ? 'A new introduction.' : 'Preserved introduction.'});
+        await p.reviseNewsletter(note);
+        const expected=(field==='title' ? '# A new title' : '# Preserved title')+'\n\n'+(field==='chapeau' ? '*A new introduction.*' : '*Preserved introduction.*')+'\n\n'+first+'\n\n'+second;
+        assert.equal(contents.get(note.path),expected);
+    }
+});
+
+test('revision can drop a fully rejected unlinked introduction while preserving the full article count',async()=>{
+    const {p,note,contents,first,second}=await revisionFixture();
+    contents.set(note.path,'# Title\n\n*Introduction.*\n\n~~Filler introduction.~~\n\n'+first+'\n\n'+second);
+    p.generate=withStages(p,async()=>JSON.stringify({changes:[{index:0,articleId:null,text:''}]}),{title:null,chapeau:null});
+    await p.reviseNewsletter(note);
+    const result=contents.get(note.path);
+    assert.ok(!result.includes('Filler introduction.'));assert.ok(result.includes(first) && result.includes(second));
+});
+
+test('a partial correction cannot replace the retained source or remove its unmarked wording',async()=>{
+    for (const failure of ['source','wording','unchanged']) {
+        const {p,note,contents,first,second,replacement}=await revisionFixture();
+        const original='# Title\n\n*Introduction.*\n\n~~Rejected lead.~~ '+first+'\n\n'+second;
+        contents.set(note.path,original);
+        p.generate=withStages(p,async()=>JSON.stringify({changes:[{index:0,articleId:failure==='source' ? replacement.id : 1,
+            text:failure==='source' ? '[Other source]('+replacement.url+').' : failure==='wording' ? 'Reworded [Source]('+p.articles.parseData(contents.get(p.dataPath)).articles[0].url+').' : 'Rejected lead. '+first}]}),{title:null,chapeau:null});
+        await assert.rejects(p.reviseNewsletter(note),/correction does not preserve/);
+        assert.equal(contents.get(note.path),original);
+    }
+});
+
+test('striking a source label still replaces its article without attaching its old claims to the new source',async()=>{
+    const {p,note,contents,second,replacement,entries}=await revisionFixture();
+    contents.set(note.path,'# Old title\n\n*Old introduction.*\n\nOld claims from [~~Rejected source~~]('+entries[0].url+').\n\n'+second);
+    p.generate=withStages(p,async()=>JSON.stringify({changes:[{index:0,articleId:replacement.id,text:'New claims from [Another source]('+replacement.url+').'}]}),{title:'Different subject',chapeau:'A different introduction.'});
+    await p.reviseNewsletter(note);
+    assert.ok(!contents.get(note.path).includes('Old claims'));
+    assert.ok(contents.get(note.path).includes('New claims from [Another source]'));
+    const saved=JSON.parse(contents.get('Data/selection-text-machine-'+p.newsletter.day()+'.json'));
+    assert.deepEqual(saved.excluded,[entries[0].url]);
+});
+
+test('a brief priority replaces the rejected third story and becomes the lead with new headers and its image',async()=>{
+    const {p,note,contents,first,second,entries,replacement}=await revisionFixture();
+    p.settings.commentedArticles=3;p.settings.imageMode='extracted';
+    const third={...entries[0],id:5,url:'https://third.example/rejected',title:'Rejected story'};
+    const priority={...replacement,image:'https://replacement.example/image.jpg',imageCaption:'Priority image caption'};
+    contents.set(p.dataPath,JSON.stringify({version:1,nextId:6,articles:[...entries,priority,third]}));
+    const img='[![First caption](https://example.com/image.jpg)]('+entries[0].url+')';
+    const original='# Old headline\n\n*Old introduction.*\n\n'+first+'\n\n'+img+'\n\n'+second+'\n\n~~[Rejected]('+third.url+')~~\n\n### In brief\n\n* **[Priority]('+priority.url+')**\n\nFooter.';
+    contents.set(note.path,original);
+    let calls=0;
+    p.generate=withStages(p,async(_connection,system,input)=>{
+        calls++;
+        assert.ok(system.includes('The first listed source is the lead topic'));
+        assert.ok(system.includes(JSON.stringify({id:4,title:priority.title,url:priority.url})));
+        assert.ok(input.includes('Cached replacement text.'));
+        return JSON.stringify({changes:[{index:2,articleId:4,text:'Main story from [Primary source]('+priority.url+').'}]});
+    },{title:'The priority leads',chapeau:'A new introduction for the chosen subject.'});
+    await p.reviseNewsletter(note);
+    const saved=contents.get(note.path);
+    assert.equal(calls,1);
+    assert.ok(saved.startsWith('# The priority leads\n\n*A new introduction for the chosen subject.*\n\nMain story from'));
+    assert.ok(saved.indexOf(priority.image)<saved.indexOf(first));
+    assert.ok(saved.includes(first+'\n\n'+img));
+    assert.ok(saved.indexOf(first)<saved.indexOf(second));
+    assert.ok(!saved.includes('* **[Priority]') && !saved.includes(third.url));
+    assert.ok(saved.endsWith('Footer.'));
+    const cache=JSON.parse(contents.get('Data/selection-text-machine-'+p.newsletter.day()+'.json'));
+    assert.deepEqual(cache.selection.selected,[4,1,2]);
+});
+
+test('bold choices already in the narrative still determine the lead and headers in their displayed order',async()=>{
+    const {p,note,contents,first,second,entries}=await revisionFixture();
+    const data=JSON.parse(contents.get(p.dataPath));
+    data.articles[1].usedAt='unknown';contents.set(p.dataPath,JSON.stringify(data));
+    const original='# Old title\n\n*Old introduction.*\n\n**'+second+'**\n\n**'+first+'**';
+    contents.set(note.path,original);
+    let calls=0;
+    p.generate=withStages(p,async(_connection,system,input)=>{
+        calls++;
+        const priorities=JSON.parse(system.split('\n').at(-3));
+        assert.deepEqual(priorities.map(article=>article.id),[2,1]);
+        assert.ok(!input.includes('Cached replacement text.'));
+        return JSON.stringify({changes:[]});
+    },{title:'A new editorial angle',chapeau:'A new introduction centered on the priority.'});
+    await p.reviseNewsletter(note);
+    const saved=contents.get(note.path);
+    assert.equal(calls,0);assert.ok(saved.startsWith('# A new editorial angle\n\n*A new introduction centered on the priority.*'));
+    assert.ok(saved.indexOf(second)<saved.indexOf(first));
+    const cache=JSON.parse(contents.get('Data/selection-text-machine-'+p.newsletter.day()+'.json'));
+    assert.deepEqual(cache.selection.selected,[2,1]);assert.deepEqual(cache.preferred,[entries[1].url,entries[0].url]);
+});
+
+test('a priority already in the second paragraph moves to the opening without rewriting either article',async()=>{
+    const {p,note,contents,first,second}=await revisionFixture();
+    contents.set(note.path,'# Old title\n\n*Old introduction.*\n\n'+first+'\n\n**'+second+'**');
+    p.generate=withStages(p,async()=>JSON.stringify({changes:[]}),{title:'The chosen subject',chapeau:'An introduction for the chosen subject.'});
+    await p.reviseNewsletter(note);
+    const saved=contents.get(note.path);
+    assert.ok(saved.startsWith('# The chosen subject\n\n*An introduction for the chosen subject.*\n\n**'+second+'**'));
+    assert.ok(saved.endsWith(first));
+});
+
+test('bold prose makes its paragraph the lead even when the source link is outside the emphasis',async()=>{
+    const {p,note,contents,first,second}=await revisionFixture();
+    const priority='**The central issue.** '+second;
+    contents.set(note.path,'# Old title\n\n*Old introduction.*\n\n'+first+'\n\n'+priority);
+    p.generate=withStages(p,async()=>JSON.stringify({changes:[]}),{title:'The central issue',chapeau:'The introduction follows the central issue.'});
+    await p.reviseNewsletter(note);
+    assert.ok(contents.get(note.path).startsWith('# The central issue\n\n*The introduction follows the central issue.*\n\n'+priority));
+});
+
+test('a bold promotion cannot silently preserve the old headers',async()=>{
+    const {p,note,contents,markdown,correction}=await revisionFixture();
+    const data=contents.get(p.dataPath);
+    p.generate=withStages(p,async()=>JSON.stringify({...correction}),{title:null,chapeau:null});
+    await assert.rejects(p.reviseNewsletter(note),error=>error.message===p.i18n.t('newsletterInvalid'));
+    assert.equal(contents.get(note.path),markdown);assert.equal(contents.get(p.dataPath),data);
+});
+
+test('full generation carries a manual priority into writing and puts it first before finalizing the headers',async()=>{
+    const {p,contents,entries}=await newsletterFixture();
+    p.settings.imageMode='none';
+    const chosen={...entries[0],id:4,title:'The editorial choice',url:'https://priority.example/topic'};
+    contents.set(p.dataPath,JSON.stringify({version:1,nextId:5,articles:[...entries,chosen]}));
+    await p.app.vault.create('Data/text-machine-'+p.newsletter.day()+'.md','**[Editorial priority]('+chosen.url+')**');
+    const generate=p.generate;
+    let writing=false,publishing=false;
+    p.generate=async(connection,system,input,...rest)=>{
+        if (input.startsWith('{') && JSON.parse(input).instructions==='My runtime prompt') {
+            writing=true;
+            assert.ok(system.includes('The first listed source is the lead topic'));
+            const context=JSON.parse(input);
+            assert.equal(context.articles[0].id,4);
+            return JSON.stringify({paragraphs:[...context.articles].reverse().map(article=>'An article from [Source '+article.id+']('+article.url+').'),used:context.articles.map(article=>article.id)});
+        }
+        if (input.startsWith('Runtime publisher')) {
+            publishing=true;
+            assert.ok(system.includes('The first listed source is the lead topic'));
+            assert.ok(input.split('\n')[1].includes(chosen.url));
+        }
+        return generate(connection,system,input,...rest);
+    };
+    const note=await p.writeNewsletter();
+    assert.ok(writing && publishing);
+    const saved=contents.get(note.path);
+    assert.ok(saved.indexOf('[Source 4]')<saved.indexOf('[Source 1]'));
+    assert.ok(saved.indexOf('[Source 4]')<saved.indexOf('[Source 2]'));
+});
+
+test('a revised chapeau uses the publisher prompt and only the lead narrative, excluding other topics and raw source facts',async()=>{
+    const {p,note,contents,entries}=await revisionFixture();
+    const lead='The detector struggles with mixed writing, reports [Source]('+entries[0].url+').';
+    const later='Literary contest juries discuss what evidence to request, reports [Other]('+entries[1].url+').';
+    const image='[![Source caption](https://example.com/image.jpg)]('+entries[0].url+')';
+    const original='# A detector admits its limits\n\n~~*Substack announced the integration. What evidence should literary juries request?*~~\n\n'+lead+'\n\n'+image+'\n\n'+later+'\n\nFooter.';
+    contents.set(note.path,original);
+    const data=JSON.parse(contents.get(p.dataPath));
+    data.articles[0].content='Substack announced an integration. Full source facts not present in the narrative.';
+    contents.set(p.dataPath,JSON.stringify(data));
+    const read=p.app.vault.adapter.read;
+    const prompt=require('node:fs').readFileSync(path.join(root,'prompts/publisher.md'),'utf8');
+    p.app.vault.adapter.read=async file=>file.endsWith('/prompts/publisher.md') ? prompt : read(file);
+    let calls=0;
+    p.generate=async(_connection,system,input)=>{
+        calls++;
+        assert.ok(system.includes(p.i18n.t('publisherContract')));
+        assert.ok(!system.includes(p.i18n.t('correctionContract')));
+        assert.equal(input,p.newsletter.renderPrompt(prompt,{language:p.settings.newsletterLanguage,article:lead}));
+        assert.ok(!input.includes('Substack') && !input.includes(later) && !input.includes('Full source facts'));
+        assert.ok(input.includes('Le chapeau fait le lien entre le titre et cette ouverture'));
+        return JSON.stringify({title:'A detector admits its limits',chapeau:'Mixed writing leaves a detector unable to draw a reliable boundary.',firstParagraph:lead});
+    };
+    await p.reviseNewsletter(note);
+    assert.equal(calls,1);
+    assert.equal(contents.get(note.path),original.replace('~~*Substack announced the integration. What evidence should literary juries request?*~~',
+        '*Mixed writing leaves a detector unable to draw a reliable boundary.*'));
+});
+
+test('a promoted lead is finalized with the publisher, including its opening, while later articles remain unchanged',async()=>{
+    const {p,note,contents,first,second,correction,corrected}=await revisionFixture();
+    const generate=p.generate,stages=[];
+    p.generate=async(connection,system,input,...rest)=>{
+        if (input.startsWith('Runtime publisher')) {
+            stages.push('publisher');
+            assert.equal(input.split('\n').slice(1).join('\n'),corrected);
+            assert.ok(!input.includes(first) && !input.includes(second));
+            return JSON.stringify({title:'An angle on the lead',chapeau:'An introduction leading into this subject.',firstParagraph:corrected+' A clearer opening.'});
+        }
+        if (system.startsWith(p.i18n.t('correctionContract'))) {
+            stages.push('correction');return JSON.stringify(correction);
+        }
+        return generate(connection,system,input,...rest);
+    };
+    await p.reviseNewsletter(note);
+    assert.deepEqual(stages,['correction','publisher']);
+    assert.ok(contents.get(note.path).startsWith('# An angle on the lead\n\n*An introduction leading into this subject.*\n\n'+corrected+' A clearer opening.'));
+    assert.ok(contents.get(note.path).includes(first));
+});
+
+test('a plain crossed-out chapeau is revised while the manually edited title and stored lead priority remain intact',async()=>{
+    const {p,note,contents,first,second,entries}=await revisionFixture();
+    const title='My manually edited title';
+    contents.set(note.path,'# '+title+'\n\n~~A rejected plain chapeau.~~\n\n'+first+'\n\n'+second);
+    await p.app.vault.create('Data/selection-text-machine-'+p.newsletter.day()+'.json',JSON.stringify({preferred:[entries[0].url],selection:{selected:[1,2],brief:[],discard:[]}}));
+    let calls=0;
+    p.generate=async(_connection,system,input)=>{
+        calls++;
+        assert.ok(input.startsWith('Runtime publisher'));
+        assert.ok(system.includes(JSON.stringify({title,firstParagraph:first})));
+        return JSON.stringify({title,chapeau:'The replacement introduction.',firstParagraph:first});
+    };
+    await p.reviseNewsletter(note);
+    assert.equal(calls,1);
+    assert.equal(contents.get(note.path),'# '+title+'\n\n*The replacement introduction.*\n\n'+first+'\n\n'+second);
+});
+
+test('a deleted chapeau is recreated before the opening without deleting a plain or bold article',async()=>{
+    for (const bold of [false,true]) {
+        const {p,note,contents,first,second}=await revisionFixture();
+        const opening=bold ? '**'+first+'**' : first;
+        contents.set(note.path,'# My title\n\n'+opening+'\n\n'+second);
+        let calls=0;
+        p.generate=async(_connection,_system,input)=>{
+            calls++;
+            assert.ok(input.startsWith('Runtime publisher'));
+            assert.equal(input.split('\n').slice(1).join('\n'),opening);
+            return JSON.stringify({title:'My title',chapeau:'The recreated introduction.',firstParagraph:opening});
+        };
+        await p.reviseNewsletter(note);
+        assert.equal(calls,1);
+        assert.equal(contents.get(note.path),'# My title\n\n*The recreated introduction.*\n\n'+opening+'\n\n'+second);
+    }
+});
+
+test('the run error uses a selectable readonly field and its copy button copies the exact message',async()=>{
+    for (const denied of [false,true]) {
+        const {p,context,obsidian}=await fixture(),buttons=[],copied=[],notices=[];
+        const element=(tag,options={})=>({tag,options,children:[],addClass(){},empty(){this.children=[];},setText(){},
+            createEl(tag,options={}){const child=element(tag,options);this.children.push(child);return child;},
+            createDiv(options={}){return this.createEl('div',options);}});
+        obsidian.Setting=class {addButton(render){const button={text:'',setButtonText(text){this.text=text;return this;},
+            onClick(callback){buttons.push({button,callback});return this;}};render(button);return this;}};
+        obsidian.Notice=class {constructor(message){notices.push(message);}};
+        context.navigator={clipboard:{writeText:async text=>{if(denied)throw new Error('Clipboard unavailable');copied.push(text);}}};
+        await p.openTextMachine('');
+        const dialog=p.runDialog;
+        dialog.contentEl=element('div');dialog.result='Stopped';dialog.error='The exact error\nwith a second line.';
+        dialog.render();
+        const field=dialog.contentEl.children.flatMap(child=>child.children).find(child=>child.tag==='textarea');
+        assert.ok(field);assert.equal(field.options.text,dialog.error);
+        assert.ok(Object.hasOwn(field.options.attr,'readonly'));
+        assert.equal(field.options.attr['aria-label'],p.i18n.t('generationError'));
+        const control=buttons.find(({button})=>button.text===p.i18n.t('copyError'));
+        await control.callback();
+        if (denied) {assert.deepEqual(notices,[p.i18n.t('copyErrorFailed')]);assert.equal(field.options.text,dialog.error);}
+        else {assert.deepEqual(copied,[dialog.error]);assert.equal(control.button.text,p.i18n.t('copied'));}
+        dialog.onClose();
+    }
 });

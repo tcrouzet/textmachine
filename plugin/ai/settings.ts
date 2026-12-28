@@ -1,5 +1,5 @@
 import {t} from '../i18n';
-import {models, CODEX_MODEL} from './config';
+import {models, CODEX_MODEL, CLAUDE_CODE_MODEL} from './config';
 import {SecretComponent} from 'obsidian';
 import type TextMachine from '../main';
 import type {GmailSettings} from '../main';
@@ -103,6 +103,7 @@ function renderAI(plugin: TextMachine, tab: GmailSettings): SettingsGroup {
         });
     }});
     const choices = [...models];
+    choices.push({value:CLAUDE_CODE_MODEL,label:'Claude Code'});
     if (tab.codexPath || plugin.settings.aiModel === CODEX_MODEL) choices.push({value:CODEX_MODEL,label:tab.codexPath || !tab.aiDiscoveryComplete ? 'Codex' : 'Codex (' + t('aiUnavailable') + ')'});
     const custom = tab.aiCustom || !choices.some(model => model.value === plugin.settings.aiModel);
     items.push({name:t('aiDefaultModel'),desc:t('aiPriorityDescription'),render:setting=>{

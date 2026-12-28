@@ -54,7 +54,24 @@ function prioritizeReferences(selection: ReturnType<typeof parseSelection>, sour
         discard:selection.discard.filter(id=>!ids.has(id))};
 }
 
-function markedArticles(notes: string[], pattern: RegExp) {
+export function priorityInstructions(preferred: Article[]) {
+    return preferred.length ? '\n\n'+t('newsletterPriorityContract')+'\n'+JSON.stringify(preferred.map(({id,title,url})=>({id,title,url}))) : '';
+}
+
+export function prioritizeParagraphs(paragraphs: string[], preferred: Article[]) {
+    if (!preferred.length) return paragraphs;
+    const keys=preferred.map(article=>articleKeys({url:citationUrl(article.url),title:''}).urlKey);
+    const ranked=paragraphs.map((text,index)=>{
+        const links=markdownLinks(text).map(({from,to})=>text.slice(from,to)).join('\n');
+        const linked=new Set(extractLinks({payload:{},labelIds:[],bodies:[{type:'text/plain',text:links}]}).map(link=>articleKeys({url:citationUrl(link.url),title:''}).urlKey));
+        const rank=keys.findIndex(key=>linked.has(key));
+        return {text,index,rank:rank<0 ? keys.length : rank};
+    });
+    if (!ranked.some(paragraph=>paragraph.rank===0)) throw new Error(t('newsletterInvalid'));
+    return ranked.sort((a,b)=>a.rank-b.rank || a.index-b.index).map(paragraph=>paragraph.text);
+}
+
+function markedArticles(notes: string[], pattern: RegExp, inferSource=false) {
     const urls=new Set<string>();
     for (const note of notes) {
         const links=markdownLinks(note);
@@ -64,14 +81,22 @@ function markedArticles(notes: string[], pattern: RegExp) {
             const fragments=[match[1] || match[2],...links.filter(link=>link.from<match.index+match[0].length && link.to>match.index)
                 .map(link=>note.slice(link.from,link.to))];
             const text=fragments.join('\n').replace(/~~/g,'');
-            for (const link of extractLinks({payload:{},labelIds:[],bodies:[{type:'text/plain',text}]})) urls.add(link.url);
+            let marked=extractLinks({payload:{},labelIds:[],bodies:[{type:'text/plain',text}]});
+            if (inferSource && !marked.length) {
+                const before=note.slice(0,match.index).split(/\r?\n[ \t]*\r?\n+/).at(-1) || '';
+                const after=note.slice(match.index+match[0].length).split(/\r?\n[ \t]*\r?\n+/)[0];
+                const paragraph=(before+match[0]+after).replace(/~~/g,'');
+                const references=markdownLinks(paragraph).map(({from,to})=>paragraph.slice(from,to)).join('\n');
+                marked=extractLinks({payload:{},labelIds:[],bodies:[{type:'text/plain',text:references}]});
+            }
+            for (const link of marked) urls.add(link.url);
         }
     }
     return [...urls];
 }
 
 function struckArticles(notes: string[]) {return markedArticles(notes,/(?<!\\)~~([\s\S]+?)~~/g);}
-function emphasizedArticles(notes: string[]) {return markedArticles(notes,/(?<!\\)\*\*([\s\S]+?)\*\*|(?<!\\)__([\s\S]+?)__/g);}
+function emphasizedArticles(notes: string[]) {return markedArticles(notes,/(?<!\\)\*\*([\s\S]+?)\*\*|(?<!\\)__([\s\S]+?)__/g,true);}
 
 function day(date = new Date()) {
     return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
@@ -258,12 +283,12 @@ function parseWriter(text: string, articles: Article[], minimum = 2) {
     return {...editorial,used};
 }
 
-function publisherRequest(prompt: string, paragraphs: string[], language: string) {
+function publisherRequest(prompt: string, paragraphs: string[], language: string, preferred: Article[] = []) {
     if (!prompt.trim()) throw new Error(t('newsletterPromptEmpty',{file:'publisher.md'}));
     if (!/\{\{\s*article\s*\}\}/.test(prompt)) throw new Error(t('publisherArticleMissing',{variable:'{{article}}'}));
     const schema=structuredClone(publisherSchema);
-    return {system:t('publisherContract')+'\n\n'+JSON.stringify({jsonSchema:schema}),schema,
-        input:renderPrompt(prompt,{language:language.trim() || 'français',article:paragraphs.join('\n\n')})};
+    return {system:t('publisherContract')+priorityInstructions(preferred.slice(0,1))+'\n\n'+JSON.stringify({jsonSchema:schema}),schema,
+        input:renderPrompt(prompt,{language:language.trim() || 'français',article:paragraphs[0] || ''})};
 }
 
 function parsePublisher(text: string, originalFirstParagraph?: string): Pick<Editorial,'title' | 'chapeau'> & {firstParagraph: string} {
@@ -314,7 +339,7 @@ function articleInput(prompt: string, articles: Article[], language: string, val
     });
 }
 
-function writerRequest(prompt: string, articles: Article[], previous: {name: string; content: string}[], feed: FeedEntry[], language = 'français', referenceSources = '', commentedArticles = 3) {
+function writerRequest(prompt: string, articles: Article[], previous: {name: string; content: string}[], feed: FeedEntry[], language = 'français', referenceSources = '', commentedArticles = 3, preferred: Article[] = []) {
     if (!prompt.trim()) throw new Error(t('writerPromptEmpty'));
     const values = {
         commentedArticles:String(commentedArticles),
@@ -328,7 +353,7 @@ function writerRequest(prompt: string, articles: Article[], previous: {name: str
     const history=previous.length ? '\n\n'+t('writerHistoryContract')
         + (/\{\{\s*previousNewsletters\s*\}\}/.test(prompt) ? '' : '\n'+JSON.stringify(previous)) : '';
     return {
-        system:t('writerContract')+'\n\n'+t('commentedArticlesContract',{count:Math.max(commentedArticles,articles.length)}) + referenceInstructions(articles,referenceSources) + history + '\n\n' + JSON.stringify({jsonSchema:editorialSchema}),schema:editorialSchema,
+        system:t('writerContract')+'\n\n'+t('commentedArticlesContract',{count:Math.max(commentedArticles,articles.length)}) + referenceInstructions(articles,referenceSources) + priorityInstructions(preferred) + history + '\n\n' + JSON.stringify({jsonSchema:editorialSchema}),schema:editorialSchema,
         input:articleInput(prompt,articles,language,values),
     };
 }

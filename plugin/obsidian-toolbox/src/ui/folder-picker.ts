@@ -10,6 +10,8 @@ export interface FolderPickerOptions {
  defaultName?: string;
  description?: string;
  allowCreate?: boolean;
+ allowRootParent?: boolean;
+ createOnly?: boolean;
  canUse?: (folder: TFolder) => boolean;
 }
 
@@ -32,6 +34,7 @@ export class FolderPicker extends Modal {
   private readonly options: FolderPickerOptions) { super(app);this.folder=folder==='/'?'':folder; }
  private canUse(folder: TFolder): boolean { return this.options.canUse?this.options.canUse(folder):!folder.isRoot(); }
  onOpen(): void {
+  if(this.options.createOnly){this.newFolder();return;}
   const el=this.contentEl,labels=this.options.labels;
   el.empty();this.setTitle(labels.title);
   const current=this.folder?this.app.vault.getAbstractFileByPath(this.folder):this.app.vault.getRoot();
@@ -51,7 +54,7 @@ export class FolderPicker extends Modal {
   let parent=this.folder;
   const location=new Setting(el).setName(labels.location).setDesc(parent || labels.root);
   location.addButton(button=>button.setButtonText(labels.browse).onClick(()=>{
-   new FolderSuggest(this.app,folder=>{parent=folder.isRoot()?'':folder.path;location.setDesc(parent || labels.root);},labels,folder=>this.canUse(folder)).open();
+   new FolderSuggest(this.app,folder=>{parent=folder.isRoot()?'':folder.path;location.setDesc(parent || labels.root);},labels,folder=>this.canUse(folder) || (this.options.allowRootParent === true && folder.isRoot())).open();
   }));
   let name=this.options.defaultName || '';
   new Setting(el).setName(labels.name).addText(input=>{
@@ -60,7 +63,10 @@ export class FolderPicker extends Modal {
   });
   if(this.options.description)el.createEl('p',{text:this.options.description});
   this.error=el.createEl('p',{attr:{role:'alert'}});
-  new Setting(el).addButton(button=>button.setButtonText(labels.back).onClick(()=>this.onOpen()))
+  new Setting(el).addButton(button=>{
+   if(this.options.createOnly)button.setButtonText(labels.cancel).onClick(()=>this.close());
+   else button.setButtonText(labels.back).onClick(()=>this.onOpen());
+  })
    .addButton(button=>button.setButtonText(labels.create).setCta().onClick(()=>{void this.submit(name.trim(),parent);}));
  }
  private async submit(name: string | null, folder: string): Promise<void> {

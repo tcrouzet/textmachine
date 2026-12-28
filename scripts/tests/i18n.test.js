@@ -14,14 +14,14 @@ test('English and French catalogs cover every used key with matching placeholder
         assert.deepEqual(parameters(fr[key]), parameters(en[key]), key);
     }
     const used = new Set();
-    for (const file of ['plugin/main.ts', 'plugin/profiles.ts', "plugin/gmail.ts", "plugin/articles.ts", "plugin/crawler.ts", "plugin/browser.ts", "plugin/ai/config.ts", "plugin/ai/settings.ts", "plugin/ai/codex.ts", "plugin/ai/generate.ts", "plugin/ai/stream.ts", "plugin/ai/image.ts", 'plugin/ai/rewrite.ts', 'plugin/illustration.ts', "plugin/newsletter.ts"]) {
+    for (const file of ['plugin/main.ts', 'plugin/profiles.ts', "plugin/gmail.ts", "plugin/articles.ts", "plugin/crawler.ts", "plugin/browser.ts", "plugin/ai/config.ts", "plugin/ai/settings.ts", "plugin/ai/codex.ts", "plugin/ai/generate.ts", "plugin/ai/stream.ts", "plugin/ai/image.ts", 'plugin/ai/rewrite.ts', 'plugin/illustration.ts', "plugin/newsletter.ts", "plugin/revision.ts"]) {
         const source = fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
         for (const match of source.matchAll(/\bt\('([^']+)'/g)) {
             assert.ok(Object.hasOwn(en, match[1]), `${file}: ${match[1]}`);
             used.add(match[1]);
         }
     }
-    for (const module of ['ai/codex-generation','ai/stream-generation','ai/stream']) {
+    for (const module of ['ai/codex-generation','ai/image-generation','ai/stream-generation','ai/stream']) {
         const source=fs.readFileSync(path.join(__dirname,'../../plugin/obsidian-toolbox/src',module+'.ts'),'utf8');
         for(const match of source.matchAll(/\bt\('([^']+)'/g)){assert.ok(Object.hasOwn(en,match[1]),module+': '+match[1]);used.add(match[1]);}
     }

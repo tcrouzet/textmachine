@@ -1,3 +1,4 @@
+import {codexRequests, launchCodex} from './codex-rpc';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -35,18 +36,26 @@ async function run(executable: string | null, signal?: AbortSignal, generation?:
     if (signal?.aborted) throw new Error(t('aiCodexCancelled'));
     const disabled = ['apps','plugins','hooks','multi_agent','multi_agent_v2','shell_tool','unified_exec','code_mode','code_mode_host','computer_use','browser_use','image_generation','view_image'];
     const imageGeneration=generation?.imageGeneration===true;
-    const child = spawn(executable, ['app-server','--listen','stdio://', ...disabled.filter(feature=>!imageGeneration || feature!=='image_generation').flatMap(feature => ['--disable',feature]),...(imageGeneration ? ['--enable','image_generation'] : [])],
-        {cwd:tmpdir(), stdio:['pipe','pipe','pipe'], windowsHide:true, detached:process.platform !== 'win32'});
-    const pending = new Map<number,{method: string; fields: string[]; resolve: (value: Record<string,unknown>)=>void; reject: (reason: Error)=>void}>(), phases = new Map<string,unknown>();
-    let nextId = 0, buffer = '', stopped = false, failure: Error | undefined, threadId = '', answer = '', turnError: unknown;
+    const child = launchCodex(spawn, executable, [...disabled.filter(feature=>!imageGeneration || feature!=='image_generation').flatMap(feature => ['--disable',feature]),...(imageGeneration ? ['--enable','image_generation'] : [])],
+        {cwd:tmpdir(), windowsHide:true, detached:process.platform !== 'win32'});
+    const phases = new Map<string,unknown>();
+    let buffer = '', stopped = false, failure: Error | undefined, threadId = '', answer = '', turnError: unknown;
     let imagePath='';
     let finish: {resolve: (value: string)=>void; reject: (reason: Error)=>void} | undefined;
     const completed = generation ? new Promise<string>((resolve,reject) => {finish = {resolve,reject};}) : null;
     completed?.catch(()=>{});
+    const rpc = codexRequests(message => {
+        if (failure) throw failure;
+        child.stdin.write(JSON.stringify(message) + '\n');
+    }, (error, method, params) => {
+        const detail = error.message;
+        const fields = error.code === -32602 && typeof detail === 'string'
+            ? [...new Set([...Object.keys(params),...Object.keys(record(params.config)),...Object.keys(record(params.sandboxPolicy)), 'experimentalApi'])].filter(field=>detail.includes(field)) : [];
+        return new Error(method + ': ' + generationError(error).message + (fields.length ? ' [' + fields.join(', ') + ']' : ''));
+    });
     const fail = (error: Error) => {
         failure ||= error;
-        for (const request of pending.values()) request.reject(failure);
-        pending.clear();
+        rpc.fail(failure);
         finish?.reject(failure);
     };
     const abort = () => fail(new Error(t('aiCodexCancelled')));
@@ -93,26 +102,11 @@ async function run(executable: string | null, signal?: AbortSignal, generation?:
                         else finish?.resolve(answer);
                     }
                 }
-                const request = typeof message.id==='number' ? pending.get(message.id) : undefined;
-                if (!request) continue;
-                pending.delete(Number(message.id));
-                if (message.error) {
-                    const rpcError = record(message.error);
-                    const rpcMessage = rpcError.message;
-                    const fields = rpcError.code === -32602 && typeof rpcMessage === 'string'
-                        ? request.fields.filter(field => rpcMessage.includes(field)) : [];
-                    const error = generationError(message.error);
-                    request.reject(new Error(request.method + ': ' + error.message + (fields.length ? ' [' + fields.join(', ') + ']' : '')));
-                } else request.resolve(record(message.result));
+                rpc.receive(message);
             } catch { fail(new Error(t('aiCodexInvalid'))); }
         }
     });
-    const request = (method: string, params: object) => new Promise<Record<string,unknown>>((resolve, reject) => {
-        if (failure) { reject(failure); return; }
-        const id = ++nextId;
-        pending.set(id, {method, fields:[...new Set([...Object.keys(params),...Object.keys(record(record(params).config)),...Object.keys(record(record(params).sandboxPolicy)), 'experimentalApi'])], resolve,reject});
-        child.stdin.write(JSON.stringify({id,method,params}) + '\n');
-    });
+    const {request} = rpc;
     try {
         await request('initialize', {clientInfo});
         child.stdin.write(JSON.stringify({method:'initialized'}) + '\n');

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Corrections de la newsletter existante",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["changes"],
+  "properties": {
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["index", "articleId", "text"],
+        "properties": {
+          "index": {"type": "integer", "minimum": 0},
+          "articleId": {"type": ["integer", "null"], "minimum": 1},
+          "text": {"type": "string"}
+        }
+      }
+    }
+  }
+}

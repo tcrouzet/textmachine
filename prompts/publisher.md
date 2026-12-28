@@ -1,4 +1,4 @@
-Finalise ensemble, en {{language}}, le titre court, le chapeau de 20 à 35 mots et le premier paragraphe de cette revue de presse. Fais progresser l’information de l’un à l’autre, sans réintroduire les mêmes faits ni les mêmes personnes. Retouche uniquement le premier paragraphe pour retirer ces répétitions, en conservant ses faits, citations et liens vers les sources. Le reste du texte reste inchangé.
+Finalise ensemble, en {{language}}, le titre court, le chapeau de 20 à 35 mots et l’ouverture de l’article de une. Le chapeau fait le lien entre le titre et cette ouverture : il prépare le lecteur au sujet qui suit, sans résumer la newsletter ni annoncer les autres articles. Fais progresser l’information de l’un à l’autre, sans répéter les mêmes faits. Retouche l’ouverture pour retirer ces répétitions, en conservant ses faits, citations et liens vers les sources. N’ajoute aucun fait absent du texte fourni.
 
 Ne cite pas les médias sources dans le chapeau, ni par leur nom ni par un lien. Présente directement les faits et les personnes concernées ; l’attribution des sources reste dans le corps.
 

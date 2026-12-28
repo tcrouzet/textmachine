@@ -631,10 +631,11 @@ test('editorial parsing rejects summaries, classifications and illustration fiel
     }
     for (const extra of [{title:'Premature title'},{chapeau:'Premature introduction'},{groups:[]},{discard:[]},{image:null},{lead:1}]) assert.throws(()=>parseEditorial(JSON.stringify({...article,...extra})),/Invalid AI response/);
 });
-test('publisher receives the final body and returns the title, introduction and opening paragraph',()=>{
+test('publisher receives only the final lead article and returns the title, introduction and opening paragraph',()=>{
     const paragraphs=['A concrete result. {{language}}','Another finding. [Source](https://example.com/article)'];
     const request=publisherRequest('Présente en {{language}} :\n{{article}}',paragraphs,'français');
-    assert.equal(request.input,'Présente en français :\n'+paragraphs.join('\n\n'));
+    assert.equal(request.input,'Présente en français :\n'+paragraphs[0]);
+    assert.ok(!request.input.includes(paragraphs[1]));
     assert.deepEqual(request.schema,require('../../models/publisher.json'));
     assert.deepEqual(request.schema.required,['title','chapeau','firstParagraph']);
     assert.deepEqual(Object.keys(request.schema.properties),['title','chapeau','firstParagraph']);
@@ -943,6 +944,41 @@ test('manual choices from one publication are all kept while another publication
     assert.deepEqual(result.selected.map(row=>row.id),[3,4,2]);
     assert.equal(publicationCount(result.selected),2);
     assert.deepEqual(result.discard,[]);
+});
+
+test('editorial priorities reach writing and publishing even with customized prompts',()=>{
+    const preferred=[article('The primary subject',{id:4,url:'https://priority.example/topic'})];
+    const writing=writerRequest('Write from {{articles}}',[...preferred,...articles],[],[],'French','',3,preferred);
+    const publishing=publisherRequest('Publish {{article}}',['[Primary]('+preferred[0].url+')'],'French',preferred);
+    for (const request of [writing,publishing]) {
+        assert.ok(request.system.includes('The first listed source is the lead topic'));
+        assert.ok(request.system.includes(JSON.stringify(preferred.map(({id,title,url})=>({id,title,url})))));
+        assert.deepEqual(JSON.parse(request.system.split('\n\n').at(-1)).jsonSchema,request.schema);
+    }
+});
+
+test('priority paragraphs lead in editorial order while automatic paragraphs keep their relative order',()=>{
+    const {prioritizeParagraphs}=require('../../plugin/newsletter');
+    const first='First automatic paragraph [Source](https://other.example/first).';
+    const second='Second automatic paragraph [Source](https://other.example/second).';
+    const primary=article('Primary',{id:4,url:'https://priority.example/main'});
+    const secondary=article('Secondary',{id:5,url:'https://priority.example/second'});
+    const a='[Primary](<'+primary.url+'?utm_source=alert>)';
+    const b='[Secondary]('+secondary.url+')';
+    assert.deepEqual(prioritizeParagraphs([first,b,second,a],[primary,secondary]),[a,b,first,second]);
+    assert.deepEqual(prioritizeParagraphs([first,second],[]),[first,second]);
+    assert.throws(()=>prioritizeParagraphs([first,second],[primary]),/invalid/i);
+});
+
+test('bold wording identifies the source of its paragraph without requiring the link itself to be bold',()=>{
+    const {emphasizedArticles}=require('../../plugin/newsletter');
+    for (const newline of ['\n','\r\n']) {
+        const note='**Important claim** continued'+newline+'in [This source](https://primary.example/story).'+newline+newline
+            +'Another [source](https://other.example/story).';
+        assert.deepEqual(emphasizedArticles([note]),['https://primary.example/story']);
+    }
+    assert.deepEqual(emphasizedArticles(['A **[choice](https://primary.example/story)** among [others](https://other.example/story).']),['https://primary.example/story']);
+    assert.deepEqual(emphasizedArticles(['~~**Priority claim** from [Source](https://primary.example/a__b).~~']),['https://primary.example/a__b']);
 });
 
 test('writing receives earlier coverage even when its prompt has no history variable',()=>{

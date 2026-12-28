@@ -162,6 +162,12 @@
     font-size: var(--font-ui-small);
 }
 
+.text-machine-run-error {
+    width: 100%;
+    min-height: 5em;
+    resize: vertical;
+}
+
 .text-machine-live-output {
     white-space: pre-wrap;
     overflow-wrap: anywhere;

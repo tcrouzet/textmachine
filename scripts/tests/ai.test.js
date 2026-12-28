@@ -48,6 +48,7 @@ test('Codex discovery bypasses npm launchers and executes the native binary with
 });
 
 test('same model catalog and provider priorities as Finition', () => {
+    assert.deepEqual(getConnection(settings({aiModel:'__claude_code__',localAIServer:'bad'}),()=>assert.fail('API key read')),{provider:'claude-code',apiKey:'',model:''});
     assert.equal(defaults.aiModel,models[0].value);
     const key = provider => provider + '-fixture';
     assert.equal(getConnection(settings({aiModel:'claude-example'}),key).provider,'anthropic');
